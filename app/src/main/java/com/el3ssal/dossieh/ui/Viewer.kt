@@ -356,9 +356,24 @@ object AudioPlayback {
 fun AudioMiniPlayer(onOpen: (ViewerSession) -> Unit) {
     val target = AudioPlayback.currentTarget ?: return
     if (!AudioPlayback.isActive) return
+    var swipeX by remember { mutableFloatStateOf(0f) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer(translationX = swipeX)
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (kotlin.math.abs(swipeX) > 160f) AudioPlayback.stop()
+                        swipeX = 0f
+                    },
+                    onDragCancel = { swipeX = 0f },
+                ) { change, dragAmount ->
+                    swipeX += dragAmount
+                    change.consume()
+                }
+            },
     ) {
         Row(
             modifier = Modifier
