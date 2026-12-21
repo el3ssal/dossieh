@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Arabic is the default language; English lives in values-en. -->
+<resources>
+    <string name="app_name">دوسيه</string>
+    <string name="tagline">كل ملف في خانته… في لمحة</string>
+    <string name="scaffold_note">هيكل المشروع جاهز. الخانات الحقيقية جاية في القطعة الجاية.</string>
+</resources>

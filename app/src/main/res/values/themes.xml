@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base window theme before Compose draws; real colors come from the
+         Compose theme (light / dark / AMOLED). -->
+    <style name="Theme.Dossieh" parent="android:Theme.Material.NoActionBar" />
+</resources>

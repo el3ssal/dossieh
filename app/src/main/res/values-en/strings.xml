@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dossieh</string>
+    <string name="tagline">Every file in its place… in a glance</string>
+    <string name="scaffold_note">Project scaffold is ready. Real categories come in the next piece.</string>
+</resources>
