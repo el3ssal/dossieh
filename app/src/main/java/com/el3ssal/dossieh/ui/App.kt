@@ -19,6 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -97,6 +99,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Folder
@@ -119,6 +122,8 @@ import com.el3ssal.dossieh.data.MediaRepository
 import com.el3ssal.dossieh.data.Prefs
 import com.el3ssal.dossieh.data.BrowseRepository
 import com.el3ssal.dossieh.data.FileEntry
+import com.el3ssal.dossieh.data.FileOps
+import com.el3ssal.dossieh.data.OpItem
 import com.el3ssal.dossieh.data.SortField
 import com.el3ssal.dossieh.data.StorageRoot
 import androidx.core.content.FileProvider
@@ -141,6 +146,7 @@ private sealed interface Screen {
     data object SearchScreen : Screen
     data object BrowseScreen : Screen
     data object AboutScreen : Screen
+    data object TrashScreen : Screen
 }
 
 private const val PAGE_SIZE = 100
@@ -162,6 +168,7 @@ fun DossiehApp() {
         "search" -> Screen.SearchScreen
         "browse" -> Screen.BrowseScreen
         "about" -> Screen.AboutScreen
+        "trash" -> Screen.TrashScreen
         else -> Screen.Home
     }
     fun setScreen(next: Screen) {
@@ -174,6 +181,7 @@ fun DossiehApp() {
             Screen.SearchScreen -> screenKey = "search"
             Screen.BrowseScreen -> screenKey = "browse"
             Screen.AboutScreen -> screenKey = "about"
+            Screen.TrashScreen -> screenKey = "trash"
             Screen.Home -> screenKey = "home"
         }
     }
@@ -191,6 +199,8 @@ fun DossiehApp() {
     }
     // Returning from Android settings (permission or all-files) re-checks.
     OnResumeEffect { access = mediaAccess(context) }
+    // Trash auto-purge: entries older than 30 days go on app start.
+    LaunchedEffect(Unit) { FileOps(context).purgeExpired() }
 
     BackHandler(enabled = screen != Screen.Home) { setScreen(Screen.Home) }
 
@@ -304,6 +314,9 @@ fun DossiehApp() {
                         onBack = { setScreen(Screen.Home) },
                         onAbout = { setScreen(Screen.AboutScreen) },
                     )
+                    screen is Screen.TrashScreen -> TrashScreen(
+                        onBack = { setScreen(Screen.Home) },
+                    )
                     screen is Screen.AboutScreen -> AboutScreen(
                         onBack = { setScreen(Screen.SettingsScreen) },
                     )
@@ -312,6 +325,7 @@ fun DossiehApp() {
                         onCategory = { setScreen(Screen.CategoryScreen(it)) },
                         onSettings = { setScreen(Screen.SettingsScreen) },
                         onSearch = { setScreen(Screen.SearchScreen) },
+                        onTrash = { setScreen(Screen.TrashScreen) },
                     )
                 }
               }
@@ -520,6 +534,7 @@ private fun HomeScreen(
     onCategory: (Category) -> Unit,
     onSettings: () -> Unit,
     onSearch: () -> Unit,
+    onTrash: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
@@ -631,6 +646,28 @@ private fun HomeScreen(
                 stats = ui.category?.let { stats[it] },
                 onClick = { ui.category?.let(onCategory) },
             )
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onTrash)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(10.dp))
+                Text(
+                    text = stringResource(R.string.trash_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(16.dp)) }
     }
@@ -806,6 +843,7 @@ private fun CategoryList(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     val isGrid = category == Category.IMAGES || category == Category.VIDEOS
+    val selection = remember(category) { Selection() }
     val ui = CATEGORY_UI.first { it.category == category }
 
     // Generation guard: a page fetched for an old sort/category must never
@@ -862,6 +900,18 @@ private fun CategoryList(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            OpsBar(
+                selected = items.filter { it.uri.toString() in selection.keys }
+                    .map { OpItem.ofMedia(it) },
+                totalCount = items.size,
+                onSelectAll = {
+                    selection.selectAll(items.map { it.uri.toString() })
+                },
+                onClose = { selection.clear() },
+                onDone = { reload() },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -983,9 +1033,19 @@ private fun CategoryList(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaTile(item) {
-                        openMediaItem(context, item, items, onOpen)
-                    }
+                    MediaTile(
+                        item = item,
+                        selected = item.uri.toString() in selection.keys,
+                        selectionActive = selection.active,
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(item.uri.toString())
+                            } else {
+                                openMediaItem(context, item, items, onOpen)
+                            }
+                        },
+                        onLongClick = { selection.start(item.uri.toString()) },
+                    )
                 }
                 if (loading) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1003,9 +1063,19 @@ private fun CategoryList(
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaRow(item) {
-                        openMediaItem(context, item, items, onOpen)
-                    }
+                    MediaRow(
+                        item = item,
+                        selected = item.uri.toString() in selection.keys,
+                        selectionActive = selection.active,
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(item.uri.toString())
+                            } else {
+                                openMediaItem(context, item, items, onOpen)
+                            }
+                        },
+                        onLongClick = { selection.start(item.uri.toString()) },
+                    )
                 }
                 if (loading) {
                     item {
@@ -1024,10 +1094,22 @@ private fun CategoryList(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
+private fun MediaTile(
+    item: MediaItem,
+    selected: Boolean = false,
+    selectionActive: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+) {
     val context = LocalContext.current
-    Column(modifier = Modifier.clickable(onClick = onClick)) {
+    Column(
+        modifier = Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick,
+        ),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1046,6 +1128,18 @@ private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (selectionActive) {
+                SelectionCheckbox(
+                    selected = selected,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            RoundedCornerShape(999.dp),
+                        ),
                 )
             }
             if (item.mimeType?.startsWith("video/") == true) {
@@ -1081,18 +1175,40 @@ private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
+private fun MediaRow(
+    item: MediaItem,
+    selected: Boolean = false,
+    selectionActive: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onLongClick: () -> Unit = {},
+) {
     val context = LocalContext.current
     val isVisual = item.mimeType?.startsWith("image/") == true ||
         item.mimeType?.startsWith("video/") == true
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = onClick != null) { onClick?.invoke() }
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            )
+            .combinedClickable(
+                enabled = onClick != null,
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionActive) {
+            SelectionCheckbox(selected = selected)
+            Spacer(Modifier.size(10.dp))
+        }
         if (isVisual && item.mimeType?.startsWith("video/") == true) {
             VideoThumbnail(
                 uri = item.uri,
@@ -1516,12 +1632,14 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
+    val selection = remember { Selection() }
+    var refreshTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     var generation by remember { mutableStateOf(0) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, refreshTick) {
         // New query invalidates any in-flight pagination page.
         val gen = ++generation
         results.clear()
@@ -1565,6 +1683,18 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            OpsBar(
+                selected = results.filter { it.uri.toString() in selection.keys }
+                    .map { OpItem.ofMedia(it) },
+                totalCount = results.size,
+                onSelectAll = {
+                    selection.selectAll(results.map { it.uri.toString() })
+                },
+                onClose = { selection.clear() },
+                onDone = { refreshTick++ },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1599,9 +1729,19 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
             }
             else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(results, key = { it.uri.toString() }) { item ->
-                    MediaRow(item) {
-                        openMediaItem(context, item, results, onOpen)
-                    }
+                    MediaRow(
+                        item = item,
+                        selected = item.uri.toString() in selection.keys,
+                        selectionActive = selection.active,
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(item.uri.toString())
+                            } else {
+                                openMediaItem(context, item, results, onOpen)
+                            }
+                        },
+                        onLongClick = { selection.start(item.uri.toString()) },
+                    )
                 }
                 if (loading) {
                     item {
@@ -1811,8 +1951,18 @@ private fun BrowseList(
     var loading by remember { mutableStateOf(true) }
     var sortField by remember { mutableStateOf(prefs.sortField) }
     var sortAscending by remember { mutableStateOf(prefs.sortAscending) }
+    val selection = remember { Selection() }
+    var refreshTick by remember { mutableStateOf(0) }
 
-    LaunchedEffect(currentDir, sortField, sortAscending) {
+    var selectionFolder by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentDirPath) {
+        if (selectionFolder != null && selectionFolder != currentDirPath) {
+            selection.clear()
+        }
+        selectionFolder = currentDirPath
+    }
+
+    LaunchedEffect(currentDir, sortField, sortAscending, refreshTick) {
         val dir = currentDir ?: return@LaunchedEffect
         loading = true
         entries = BrowseRepository.list(dir, sortField, sortAscending)
@@ -1820,6 +1970,10 @@ private fun BrowseList(
     }
 
     BackHandler {
+        if (selection.active) {
+            selection.clear()
+            return@BackHandler
+        }
         val dir = currentDir
         val rootDir = root?.dir
         if (dir != null && rootDir != null &&
@@ -1832,6 +1986,19 @@ private fun BrowseList(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            OpsBar(
+                selected = entries
+                    .filter { it.file.absolutePath in selection.keys }
+                    .map { OpItem.ofEntry(it) },
+                totalCount = entries.size,
+                onSelectAll = {
+                    selection.selectAll(entries.map { it.file.absolutePath })
+                },
+                onClose = { selection.clear() },
+                onDone = { refreshTick++ },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1987,8 +2154,17 @@ private fun BrowseList(
             }
             else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(entries, key = { it.file.absolutePath }) { entry ->
-                    BrowseRow(entry) {
-                        if (entry.isDirectory) {
+                    BrowseRow(
+                        entry = entry,
+                        selected = entry.file.absolutePath in selection.keys,
+                        selectionActive = selection.active,
+                        onLongClick = {
+                            selection.start(entry.file.absolutePath)
+                        },
+                    ) {
+                        if (selection.active) {
+                            selection.toggle(entry.file.absolutePath)
+                        } else if (entry.isDirectory) {
                             setCurrentDir(entry.file)
                         } else {
                             val mime = MimeTypeMap.getSingleton()
@@ -2030,8 +2206,15 @@ private fun BrowseList(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
+private fun BrowseRow(
+    entry: FileEntry,
+    selected: Boolean = false,
+    selectionActive: Boolean = false,
+    onLongClick: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     val context = LocalContext.current
     val ext = entry.file.extension.lowercase()
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
@@ -2040,10 +2223,21 @@ private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionActive) {
+            SelectionCheckbox(selected = selected)
+            Spacer(Modifier.size(10.dp))
+        }
         when {
             entry.isDirectory -> Box(
                 modifier = Modifier
