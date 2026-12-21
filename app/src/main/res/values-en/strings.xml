@@ -57,4 +57,6 @@
     <string name="open_failed">No app on this device can open this file</string>
     <string name="viewer_page">Page %1$d of %2$d</string>
     <string name="viewer_error">Cannot open this file inside Dossieh</string>
+    <string name="install_permission_needed">Allow “install unknown apps” for Dossieh to install APKs</string>
+    <string name="browse_grant_access">Grant all-files access</string>
 </resources>

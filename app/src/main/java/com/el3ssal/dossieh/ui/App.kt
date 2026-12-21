@@ -140,7 +140,7 @@ fun DossiehApp() {
     val prefs = remember { Prefs(context) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-    var viewer by remember { mutableStateOf<ViewerTarget?>(null) }
+    var viewer by remember { mutableStateOf<ViewerSession?>(null) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var permissionAsked by remember { mutableStateOf(false) }
 
@@ -154,9 +154,9 @@ fun DossiehApp() {
     BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
 
     DossiehTheme(mode = themeMode) {
-        viewer?.let { target ->
+        viewer?.let { session ->
             BackHandler { viewer = null }
-            ViewerScreen(target) { viewer = null }
+            ViewerScreen(session) { viewer = null }
             return@DossiehTheme
         }
         Scaffold(
@@ -669,7 +669,7 @@ private fun CategoryList(
     category: Category,
     prefs: Prefs,
     onBack: () -> Unit,
-    onOpen: (ViewerTarget) -> Unit,
+    onOpen: (ViewerSession) -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
@@ -829,7 +829,7 @@ private fun CategoryList(
             ) {
                 items(items, key = { it.uri.toString() }) { item ->
                     MediaTile(item) {
-                        onOpen(ViewerTarget(item.uri, item.name, item.mimeType))
+                        onOpen(viewerSession(items.map { ViewerTarget(it.uri, it.name, it.mimeType) }, ViewerTarget(item.uri, item.name, item.mimeType)))
                     }
                 }
                 if (loading) {
@@ -849,7 +849,7 @@ private fun CategoryList(
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(items, key = { it.uri.toString() }) { item ->
                     MediaRow(item) {
-                        onOpen(ViewerTarget(item.uri, item.name, item.mimeType))
+                        onOpen(viewerSession(items.map { ViewerTarget(it.uri, it.name, it.mimeType) }, ViewerTarget(item.uri, item.name, item.mimeType)))
                     }
                 }
                 if (loading) {
@@ -1204,7 +1204,7 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
  * walking, ever.
  */
 @Composable
-private fun SearchList(onBack: () -> Unit, onOpen: (ViewerTarget) -> Unit) {
+private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
     var query by remember { mutableStateOf("") }
@@ -1287,7 +1287,7 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerTarget) -> Unit) {
             else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(results, key = { it.uri.toString() }) { item ->
                     MediaRow(item) {
-                        onOpen(ViewerTarget(item.uri, item.name, item.mimeType))
+                        onOpen(viewerSession(results.map { ViewerTarget(it.uri, it.name, it.mimeType) }, ViewerTarget(item.uri, item.name, item.mimeType)))
                     }
                 }
                 if (loading) {
@@ -1367,8 +1367,33 @@ private fun SortChips(
 }
 
 private fun openFile(context: Context, file: File) {
-    val mime = MimeTypeMap.getSingleton()
-        .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    val isApk = file.extension.equals("apk", ignoreCase = true)
+    val mime = if (isApk) {
+        "application/vnd.android.package-archive"
+    } else {
+        MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    }
+    // Installing needs the per-app "install unknown apps" grant on
+    // Android 8+; without it the system installer can stall silently.
+    if (isApk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        !context.packageManager.canRequestPackageInstalls()
+    ) {
+        Toast.makeText(
+            context,
+            context.getString(R.string.install_permission_needed),
+            Toast.LENGTH_LONG,
+        ).show()
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ),
+            )
+        }
+        return
+    }
     runCatching {
         val uri = FileProvider.getUriForFile(
             context, "${context.packageName}.fileprovider", file,
@@ -1376,8 +1401,11 @@ private fun openFile(context: Context, file: File) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (isApk) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        context.startActivity(
+            if (isApk) intent else Intent.createChooser(intent, file.name),
+        )
     }.onFailure {
         Toast.makeText(
             context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
@@ -1389,7 +1417,7 @@ private fun openFile(context: Context, file: File) {
 private fun BrowseList(
     prefs: Prefs,
     onBack: () -> Unit,
-    onOpen: (ViewerTarget) -> Unit,
+    onOpen: (ViewerSession) -> Unit,
 ) {
     val context = LocalContext.current
     val roots = remember { BrowseRepository.roots(context) }
@@ -1547,14 +1575,34 @@ private fun BrowseList(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = if (currentDir?.canRead() == true) {
-                        stringResource(R.string.browse_empty)
-                    } else {
-                        stringResource(R.string.browse_no_access)
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (currentDir?.canRead() == true) {
+                            stringResource(R.string.browse_empty)
+                        } else {
+                            stringResource(R.string.browse_no_access)
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (currentDir?.canRead() != true &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ) {
+                        Spacer(Modifier.size(14.dp))
+                        Button(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings
+                                            .ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                            }
+                        }) {
+                            Text(stringResource(R.string.browse_grant_access))
+                        }
+                    }
+                }
             }
             else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(entries, key = { it.file.absolutePath }) { entry ->
@@ -1567,11 +1615,25 @@ private fun BrowseList(
                                     entry.file.extension.lowercase(),
                                 )
                             if (isViewable(mime, entry.file.name)) {
+                                val all = entries.filter { !it.isDirectory }
+                                    .map { e ->
+                                        ViewerTarget(
+                                            Uri.fromFile(e.file),
+                                            e.file.name,
+                                            MimeTypeMap.getSingleton()
+                                                .getMimeTypeFromExtension(
+                                                    e.file.extension.lowercase(),
+                                                ),
+                                        )
+                                    }
                                 onOpen(
-                                    ViewerTarget(
-                                        Uri.fromFile(entry.file),
-                                        entry.file.name,
-                                        mime,
+                                    viewerSession(
+                                        all,
+                                        ViewerTarget(
+                                            Uri.fromFile(entry.file),
+                                            entry.file.name,
+                                            mime,
+                                        ),
                                     ),
                                 )
                             } else {

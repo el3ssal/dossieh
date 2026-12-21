@@ -13,7 +13,7 @@ android {
         // Android 6.0+: old-device support is a core Dossieh feature.
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
+        versionCode = 4
         versionName = "0.1.0"
 
         vectorDrawables {

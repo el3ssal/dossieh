@@ -59,4 +59,6 @@
     <string name="open_failed">مفيش برنامج على الجهاز يفتح الملف ده</string>
     <string name="viewer_page">صفحة %1$d من %2$d</string>
     <string name="viewer_error">مش قادر أفتح الملف ده جوه دوسيه</string>
+    <string name="install_permission_needed">فعّل «تثبيت تطبيقات غير معروفة» لدوسيه عشان تثبّت APK</string>
+    <string name="browse_grant_access">تفعيل صلاحية كل الملفات</string>
 </resources>
