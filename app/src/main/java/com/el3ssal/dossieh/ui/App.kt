@@ -2,6 +2,7 @@ package com.el3ssal.dossieh.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -28,6 +30,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
@@ -65,7 +69,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -83,6 +89,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -122,6 +131,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private sealed interface Screen {
@@ -130,6 +140,7 @@ private sealed interface Screen {
     data object SettingsScreen : Screen
     data object SearchScreen : Screen
     data object BrowseScreen : Screen
+    data object AboutScreen : Screen
 }
 
 private const val PAGE_SIZE = 100
@@ -139,28 +150,75 @@ fun DossiehApp() {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-    var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
+    // Screen survives rotation/process death via saveable keys.
+    var screenKey by rememberSaveable { mutableStateOf("home") }
+    var screenCategory by rememberSaveable { mutableStateOf(Category.RECENT.name) }
+    val screen: Screen = when (screenKey) {
+        "category" -> Screen.CategoryScreen(
+            runCatching { Category.valueOf(screenCategory) }
+                .getOrDefault(Category.RECENT),
+        )
+        "settings" -> Screen.SettingsScreen
+        "search" -> Screen.SearchScreen
+        "browse" -> Screen.BrowseScreen
+        "about" -> Screen.AboutScreen
+        else -> Screen.Home
+    }
+    fun setScreen(next: Screen) {
+        when (next) {
+            is Screen.CategoryScreen -> {
+                screenCategory = next.category.name
+                screenKey = "category"
+            }
+            Screen.SettingsScreen -> screenKey = "settings"
+            Screen.SearchScreen -> screenKey = "search"
+            Screen.BrowseScreen -> screenKey = "browse"
+            Screen.AboutScreen -> screenKey = "about"
+            Screen.Home -> screenKey = "home"
+        }
+    }
+    var viewer by remember { mutableStateOf<ViewerSession?>(null) }
+    var viewerAudioResume by remember { mutableStateOf(true) }
+    var access by remember { mutableStateOf(mediaAccess(context)) }
+    val mediaGranted = access.anyGranted
     var permissionAsked by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
+    ) {
         permissionAsked = true
-        mediaGranted = result.values.any { it } || hasMediaPermission(context)
+        access = mediaAccess(context)
     }
+    // Returning from Android settings (permission or all-files) re-checks.
+    OnResumeEffect { access = mediaAccess(context) }
 
-    BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
+    BackHandler(enabled = screen != Screen.Home) { setScreen(Screen.Home) }
 
     DossiehTheme(mode = themeMode) {
+        viewer?.let { session ->
+            // Leaving the audio viewer minimizes it: playback continues in
+            // the mini-player bar instead of stopping.
+            BackHandler { viewer = null }
+            ViewerScreen(session, audioResume = viewerAudioResume) {
+                viewer = null
+            }
+            return@DossiehTheme
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             bottomBar = {
+                Column {
+                if (mediaGranted) {
+                    AudioMiniPlayer { session ->
+                        viewerAudioResume = false
+                        viewer = session
+                    }
+                }
                 if (mediaGranted && screen !is Screen.SearchScreen) {
                     NavigationBar {
                         NavigationBarItem(
                             selected = screen is Screen.Home,
-                            onClick = { screen = Screen.Home },
+                            onClick = { setScreen(Screen.Home) },
                             icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                             label = { Text(stringResource(R.string.nav_home)) },
                         )
@@ -169,7 +227,7 @@ fun DossiehApp() {
                                 (screen as Screen.CategoryScreen).category ==
                                 Category.RECENT,
                             onClick = {
-                                screen = Screen.CategoryScreen(Category.RECENT)
+                                setScreen(Screen.CategoryScreen(Category.RECENT))
                             },
                             icon = {
                                 Icon(Icons.Filled.History, contentDescription = null)
@@ -178,7 +236,7 @@ fun DossiehApp() {
                         )
                         NavigationBarItem(
                             selected = screen is Screen.BrowseScreen,
-                            onClick = { screen = Screen.BrowseScreen },
+                            onClick = { setScreen(Screen.BrowseScreen) },
                             icon = {
                                 Icon(Icons.Filled.Folder, contentDescription = null)
                             },
@@ -186,7 +244,7 @@ fun DossiehApp() {
                         )
                         NavigationBarItem(
                             selected = screen is Screen.SettingsScreen,
-                            onClick = { screen = Screen.SettingsScreen },
+                            onClick = { setScreen(Screen.SettingsScreen) },
                             icon = {
                                 Icon(Icons.Filled.Settings, contentDescription = null)
                             },
@@ -194,13 +252,21 @@ fun DossiehApp() {
                         )
                     }
                 }
+                }
             },
         ) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter,
             ) {
+              Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 1100.dp)
+                    .fillMaxWidth(),
+              ) {
                 when {
                     !mediaGranted -> PermissionScreen(
                         asked = permissionAsked,
@@ -210,14 +276,23 @@ fun DossiehApp() {
                         CategoryList(
                             category = (screen as Screen.CategoryScreen).category,
                             prefs = prefs,
-                            onBack = { screen = Screen.Home },
+                            accessGranted = access.grantedFor(
+                                (screen as Screen.CategoryScreen).category,
+                            ),
+                            onRequestAccess = {
+                                permissionLauncher.launch(mediaPermissions())
+                            },
+                            onBack = { setScreen(Screen.Home) },
+                            onOpen = { viewerAudioResume = true; viewer = it },
                         )
                     screen is Screen.SearchScreen -> SearchList(
-                        onBack = { screen = Screen.Home },
+                        onBack = { setScreen(Screen.Home) },
+                        onOpen = { viewerAudioResume = true; viewer = it },
                     )
                     screen is Screen.BrowseScreen -> BrowseList(
                         prefs = prefs,
-                        onBack = { screen = Screen.Home },
+                        onBack = { setScreen(Screen.Home) },
+                        onOpen = { viewerAudioResume = true; viewer = it },
                     )
                     screen is Screen.SettingsScreen -> SettingsList(
                         prefs = prefs,
@@ -226,15 +301,20 @@ fun DossiehApp() {
                             themeMode = it
                             prefs.themeMode = it
                         },
-                        onBack = { screen = Screen.Home },
+                        onBack = { setScreen(Screen.Home) },
+                        onAbout = { setScreen(Screen.AboutScreen) },
+                    )
+                    screen is Screen.AboutScreen -> AboutScreen(
+                        onBack = { setScreen(Screen.SettingsScreen) },
                     )
                     else -> HomeScreen(
                         prefs = prefs,
-                        onCategory = { screen = Screen.CategoryScreen(it) },
-                        onSettings = { screen = Screen.SettingsScreen },
-                        onSearch = { screen = Screen.SearchScreen },
+                        onCategory = { setScreen(Screen.CategoryScreen(it)) },
+                        onSettings = { setScreen(Screen.SettingsScreen) },
+                        onSearch = { setScreen(Screen.SearchScreen) },
                     )
                 }
+              }
             }
         }
     }
@@ -253,11 +333,57 @@ private fun mediaPermissions(): Array<String> =
         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-private fun hasMediaPermission(context: Context): Boolean =
-    mediaPermissions().any {
-        ContextCompat.checkSelfPermission(context, it) ==
-            PackageManager.PERMISSION_GRANTED
+/** Per-type media access: granting images must not pretend video works. */
+private data class MediaAccess(
+    val images: Boolean,
+    val videos: Boolean,
+    val audio: Boolean,
+) {
+    val anyGranted: Boolean get() = images || videos || audio
+    fun grantedFor(category: Category): Boolean = when (category) {
+        Category.IMAGES -> images
+        Category.VIDEOS -> videos
+        Category.AUDIO -> audio
+        // Documents/Downloads/Recent read the shared Files index; any media
+        // grant (or all-files) gives partial-but-honest results.
+        else -> anyGranted || hasAllFilesAccess()
     }
+}
+
+private fun mediaAccess(context: Context): MediaAccess {
+    fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        MediaAccess(
+            images = granted(Manifest.permission.READ_MEDIA_IMAGES),
+            videos = granted(Manifest.permission.READ_MEDIA_VIDEO),
+            audio = granted(Manifest.permission.READ_MEDIA_AUDIO),
+        )
+    } else {
+        val all = granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        MediaAccess(all, all, all)
+    }
+}
+
+/** Runs [block] on every ON_RESUME (returning from system settings). */
+@Composable
+private fun OnResumeEffect(block: () -> Unit) {
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        if (owner == null) {
+            block()
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) block()
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
+    }
+}
 
 private fun hasAllFilesAccess(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
@@ -567,11 +693,13 @@ private fun StorageCard(stats: Map<Category, CategoryStats>) {
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (total > 0) {
+                    // Proportional weights: fillMaxWidth(fraction) inside a
+                    // Row is relative to remaining width, not the whole bar.
                     segments.forEach { (bytes, color) ->
                         if (bytes > 0) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(bytes.toFloat() / total)
+                                    .weight(bytes.toFloat())
                                     .height(10.dp)
                                     .background(color),
                             )
@@ -581,10 +709,13 @@ private fun StorageCard(stats: Map<Category, CategoryStats>) {
                     if (other > 0) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(other.toFloat() / total)
+                                .weight(other.toFloat())
                                 .height(10.dp)
                                 .background(Color(0xFF3B82F6)),
                         )
+                    }
+                    if (free > 0) {
+                        Spacer(Modifier.weight(free.toFloat()))
                     }
                 }
             }
@@ -656,7 +787,14 @@ private fun CategoryCard(ui: CategoryUi, stats: CategoryStats?, onClick: () -> U
 // ----------------------------------------------------------------- category
 
 @Composable
-private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
+private fun CategoryList(
+    category: Category,
+    prefs: Prefs,
+    accessGranted: Boolean,
+    onRequestAccess: () -> Unit,
+    onBack: () -> Unit,
+    onOpen: (ViewerSession) -> Unit,
+) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
     val items = remember(category) { mutableStateListOf<MediaItem>() }
@@ -670,28 +808,42 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
     val isGrid = category == Category.IMAGES || category == Category.VIDEOS
     val ui = CATEGORY_UI.first { it.category == category }
 
+    // Generation guard: a page fetched for an old sort/category must never
+    // append after a reload, and duplicates never reach Lazy keys.
+    var generation by remember(category) { mutableStateOf(0) }
+    var loadJob by remember(category) { mutableStateOf<Job?>(null) }
+
     fun loadNext() {
-        if ((loading && items.isNotEmpty()) || endReached) return
+        if (!accessGranted || endReached || loadJob?.isActive == true) return
+        val gen = generation
+        val offset = items.size
+        val sort = sortField
+        val ascending = sortAscending
         loading = true
-        scope.launch {
+        loadJob = scope.launch {
             val page = repository.page(
-                category, offset = items.size, limit = PAGE_SIZE,
-                sort = sortField, ascending = sortAscending,
+                category, offset = offset, limit = PAGE_SIZE,
+                sort = sort, ascending = ascending,
             )
+            if (gen != generation) return@launch
             if (page.size < PAGE_SIZE) endReached = true
-            items.addAll(page)
+            val seen = items.mapTo(HashSet()) { it.uri.toString() }
+            items.addAll(page.filter { seen.add(it.uri.toString()) })
             loading = false
         }
     }
 
     fun reload() {
+        generation++
+        loadJob?.cancel()
+        loadJob = null
         items.clear()
         endReached = false
         loading = false
         loadNext()
     }
 
-    LaunchedEffect(category) { loadNext() }
+    LaunchedEffect(category, accessGranted) { if (accessGranted) loadNext() }
     LaunchedEffect(listState, items.size) {
         snapshotFlow {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -796,7 +948,24 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.size(8.dp))
-        if (items.isEmpty() && !loading) {
+        if (!accessGranted) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.perm_category_missing),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onRequestAccess) {
+                    Text(stringResource(R.string.perm_grant))
+                }
+            }
+        } else if (items.isEmpty() && !loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = stringResource(R.string.empty_category),
@@ -806,7 +975,7 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
         } else if (isGrid) {
             // Images/videos side by side, name UNDER the thumbnail.
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Adaptive(minSize = 104.dp),
                 state = gridState,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -814,7 +983,9 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaTile(item)
+                    MediaTile(item) {
+                        openMediaItem(context, item, items, onOpen)
+                    }
                 }
                 if (loading) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -832,7 +1003,9 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaRow(item)
+                    MediaRow(item) {
+                        openMediaItem(context, item, items, onOpen)
+                    }
                 }
                 if (loading) {
                     item {
@@ -852,9 +1025,9 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MediaTile(item: MediaItem) {
+private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
     val context = LocalContext.current
-    Column {
+    Column(modifier = Modifier.clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -862,12 +1035,19 @@ private fun MediaTile(item: MediaItem) {
                 .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            AsyncImage(
-                model = item.uri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (item.mimeType?.startsWith("video/") == true) {
+                VideoThumbnail(
+                    uri = item.uri,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = item.uri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             if (item.mimeType?.startsWith("video/") == true) {
                 Box(
                     modifier = Modifier
@@ -902,17 +1082,26 @@ private fun MediaTile(item: MediaItem) {
 }
 
 @Composable
-private fun MediaRow(item: MediaItem) {
+private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
     val context = LocalContext.current
     val isVisual = item.mimeType?.startsWith("image/") == true ||
         item.mimeType?.startsWith("video/") == true
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(enabled = onClick != null) { onClick?.invoke() }
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isVisual) {
+        if (isVisual && item.mimeType?.startsWith("video/") == true) {
+            VideoThumbnail(
+                uri = item.uri,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+        } else if (isVisual) {
             AsyncImage(
                 model = item.uri,
                 contentDescription = null,
@@ -970,19 +1159,130 @@ private fun MediaRow(item: MediaItem) {
 
 // ----------------------------------------------------------------- settings
 
+
+/** About is its own page (Ahmed, 21 Dec 2026), opened from Settings. */
+@Composable
+private fun AboutScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    BackHandler { onBack() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                )
+            }
+            Text(
+                text = stringResource(R.string.about_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(
+                R.string.about_version,
+                remember {
+                    runCatching {
+                        context.packageManager
+                            .getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull() ?: ""
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(
+                                "https://github.com/el3ssal/dossieh/releases/latest",
+                            ),
+                        ),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.about_updates))
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://ko-fi.com/el3ssal"),
+                        ),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.about_support))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = stringResource(R.string.about_hosting),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/el3ssal/dossieh"),
+                        ),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.about_github))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
 @Composable
 private fun SettingsList(
     prefs: Prefs,
     themeMode: DossiehThemeMode?,
     onThemeChange: (DossiehThemeMode?) -> Unit,
     onBack: () -> Unit,
+    onAbout: () -> Unit,
 ) {
     val context = LocalContext.current
     var language by remember { mutableStateOf(prefs.language) }
     var allFiles by remember { mutableStateOf(hasAllFilesAccess()) }
 
     // Re-check all-files access when returning from Android settings.
-    LaunchedEffect(Unit) { allFiles = hasAllFilesAccess() }
+    OnResumeEffect { allFiles = hasAllFilesAccess() }
 
     LazyColumn(
         modifier = Modifier
@@ -1101,6 +1401,27 @@ private fun SettingsList(
                     }
                 }
             }
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onAbout)
+                    .padding(horizontal = 8.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.about_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "›",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -1185,10 +1506,10 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
  * walking, ever.
  */
 @Composable
-private fun SearchList(onBack: () -> Unit) {
+private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val results = remember { mutableStateListOf<MediaItem>() }
     var loading by remember { mutableStateOf(false) }
     var endReached by remember { mutableStateOf(false) }
@@ -1198,7 +1519,11 @@ private fun SearchList(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
+    var generation by remember { mutableStateOf(0) }
+
     LaunchedEffect(query) {
+        // New query invalidates any in-flight pagination page.
+        val gen = ++generation
         results.clear()
         endReached = false
         if (query.isBlank()) {
@@ -1208,7 +1533,9 @@ private fun SearchList(onBack: () -> Unit) {
         loading = true
         delay(120)
         val page = repository.search(query, offset = 0, limit = PAGE_SIZE)
-        results.addAll(page)
+        if (gen != generation) return@LaunchedEffect
+        val seen = HashSet<String>()
+        results.addAll(page.filter { seen.add(it.uri.toString()) })
         endReached = page.size < PAGE_SIZE
         loading = false
     }
@@ -1220,12 +1547,17 @@ private fun SearchList(onBack: () -> Unit) {
         }.distinctUntilChanged().collect { nearEnd ->
             if (nearEnd && results.isNotEmpty() && !loading && !endReached) {
                 loading = true
+                val gen = generation
+                val offset = results.size
+                val text = query
                 scope.launch {
                     val page = repository.search(
-                        query, offset = results.size, limit = PAGE_SIZE,
+                        text, offset = offset, limit = PAGE_SIZE,
                     )
+                    if (gen != generation) return@launch
                     if (page.size < PAGE_SIZE) endReached = true
-                    results.addAll(page)
+                    val seen = results.mapTo(HashSet()) { it.uri.toString() }
+                    results.addAll(page.filter { seen.add(it.uri.toString()) })
                     loading = false
                 }
             }
@@ -1267,7 +1599,9 @@ private fun SearchList(onBack: () -> Unit) {
             }
             else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(results, key = { it.uri.toString() }) { item ->
-                    MediaRow(item)
+                    MediaRow(item) {
+                        openMediaItem(context, item, results, onOpen)
+                    }
                 }
                 if (loading) {
                     item {
@@ -1345,18 +1679,72 @@ private fun SortChips(
     }
 }
 
-private fun openFile(context: Context, file: File) {
-    val mime = MimeTypeMap.getSingleton()
-        .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+/** Explicit mime for types MimeTypeMap sometimes misses. */
+private fun mimeForName(name: String, fallback: String?): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "apk" -> "application/vnd.android.package-archive"
+        "zip" -> "application/zip"
+        "rar" -> "application/vnd.rar"
+        "7z" -> "application/x-7z-compressed"
+        "tar" -> "application/x-tar"
+        "gz" -> "application/gzip"
+        else -> fallback
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "*/*"
+    }
+}
+
+/**
+ * Open a file Dossieh does not view itself (APK, ZIP, anything unknown)
+ * with another app. Never blocks the main thread and never routes these
+ * into the internal viewer.
+ */
+private fun openExternalUri(
+    context: Context,
+    uri: Uri,
+    name: String,
+    mimeType: String?,
+) {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val isApk = ext == "apk"
+    val mime = mimeForName(name, mimeType)
+    // Installing needs the per-app "install unknown apps" grant on
+    // Android 8+; without it the system installer can stall silently.
+    if (isApk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        !context.packageManager.canRequestPackageInstalls()
+    ) {
+        Toast.makeText(
+            context,
+            context.getString(R.string.install_permission_needed),
+            Toast.LENGTH_LONG,
+        ).show()
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ),
+            )
+        }
+        return
+    }
     runCatching {
-        val uri = FileProvider.getUriForFile(
-            context, "${context.packageName}.fileprovider", file,
-        )
+        val shareable = shareableUri(context, uri)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
+            setDataAndType(shareable, mime)
+            clipData = ClipData.newRawUri(name, shareable)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(intent)
+        if (isApk) {
+            context.startActivity(intent)
+        } else {
+            val chooser = Intent.createChooser(intent, name).apply {
+                clipData = ClipData.newRawUri(name, shareable)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
+        }
     }.onFailure {
         Toast.makeText(
             context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
@@ -1364,12 +1752,61 @@ private fun openFile(context: Context, file: File) {
     }
 }
 
+private fun openFile(context: Context, file: File) {
+    val mime = MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(file.extension.lowercase())
+    openExternalUri(context, Uri.fromFile(file), file.name, mime)
+}
+
+/**
+ * Category/search tap routing: viewable files open inside Dossieh,
+ * everything else (APK, ZIP, unknown) goes to another app, and folder
+ * entries that leak into Downloads/Recent get an honest message instead
+ * of the viewer error.
+ */
+private fun openMediaItem(
+    context: Context,
+    item: MediaItem,
+    items: List<MediaItem>,
+    onOpen: (ViewerSession) -> Unit,
+) {
+    when {
+        isViewable(item.mimeType, item.name) -> onOpen(
+            viewerSession(
+                items.map { ViewerTarget(it.uri, it.name, it.mimeType, it.sizeBytes) },
+                ViewerTarget(item.uri, item.name, item.mimeType, item.sizeBytes),
+            ),
+        )
+        item.mimeType == null &&
+            !item.name.contains('.') -> Toast.makeText(
+            context,
+            context.getString(R.string.open_in_browse),
+            Toast.LENGTH_SHORT,
+        ).show()
+        else -> openExternalUri(context, item.uri, item.name, item.mimeType)
+    }
+}
+
 @Composable
-private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
+private fun BrowseList(
+    prefs: Prefs,
+    onBack: () -> Unit,
+    onOpen: (ViewerSession) -> Unit,
+) {
     val context = LocalContext.current
     val roots = remember { BrowseRepository.roots(context) }
-    var root by remember { mutableStateOf(roots.firstOrNull()) }
-    var currentDir by remember { mutableStateOf(root?.dir) }
+    // Folder path survives rotation/process death.
+    var currentDirPath by rememberSaveable {
+        mutableStateOf(roots.firstOrNull()?.dir?.absolutePath)
+    }
+    val currentDir: File? = currentDirPath?.let { File(it) }
+        ?.takeIf { it.isDirectory } ?: roots.firstOrNull()?.dir
+    val root = roots.filter { candidate ->
+        currentDir?.absolutePath?.startsWith(candidate.dir.absolutePath) == true
+    }.maxByOrNull { it.dir.absolutePath.length } ?: roots.firstOrNull()
+    fun setCurrentDir(dir: File?) {
+        currentDirPath = dir?.absolutePath
+    }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var sortField by remember { mutableStateOf(prefs.sortField) }
@@ -1388,7 +1825,7 @@ private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
         if (dir != null && rootDir != null &&
             dir.absolutePath != rootDir.absolutePath
         ) {
-            currentDir = dir.parentFile ?: rootDir
+            setCurrentDir(dir.parentFile ?: rootDir)
         } else {
             onBack()
         }
@@ -1434,10 +1871,7 @@ private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
                                 MaterialTheme.colorScheme.surfaceVariant
                             },
                         )
-                        .clickable {
-                            root = candidate
-                            currentDir = candidate.dir
-                        }
+                        .clickable { setCurrentDir(candidate.dir) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -1500,7 +1934,7 @@ private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
-                    modifier = Modifier.clickable { currentDir = dir },
+                    modifier = Modifier.clickable { setCurrentDir(dir) },
                 )
             }
         }
@@ -1522,22 +1956,72 @@ private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = if (currentDir?.canRead() == true) {
-                        stringResource(R.string.browse_empty)
-                    } else {
-                        stringResource(R.string.browse_no_access)
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (currentDir?.canRead() == true) {
+                            stringResource(R.string.browse_empty)
+                        } else {
+                            stringResource(R.string.browse_no_access)
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (currentDir?.canRead() != true &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ) {
+                        Spacer(Modifier.size(14.dp))
+                        Button(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings
+                                            .ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                            }
+                        }) {
+                            Text(stringResource(R.string.browse_grant_access))
+                        }
+                    }
+                }
             }
             else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(entries, key = { it.file.absolutePath }) { entry ->
                     BrowseRow(entry) {
                         if (entry.isDirectory) {
-                            currentDir = entry.file
+                            setCurrentDir(entry.file)
                         } else {
-                            openFile(context, entry.file)
+                            val mime = MimeTypeMap.getSingleton()
+                                .getMimeTypeFromExtension(
+                                    entry.file.extension.lowercase(),
+                                )
+                            if (isViewable(mime, entry.file.name)) {
+                                val all = entries.filter { !it.isDirectory }
+                                    .map { e ->
+                                        ViewerTarget(
+                                            Uri.fromFile(e.file),
+                                            e.file.name,
+                                            MimeTypeMap.getSingleton()
+                                                .getMimeTypeFromExtension(
+                                                    e.file.extension.lowercase(),
+                                                ),
+                                            e.sizeBytes,
+                                        )
+                                    }
+                                onOpen(
+                                    viewerSession(
+                                        all,
+                                        ViewerTarget(
+                                            Uri.fromFile(entry.file),
+                                            entry.file.name,
+                                            mime,
+                                            entry.sizeBytes,
+                                        ),
+                                    ),
+                                )
+                            } else {
+                                openFile(context, entry.file)
+                            }
                         }
                     }
                 }
@@ -1574,6 +2058,13 @@ private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
                     tint = Color(0xFFD97706),
                 )
             }
+            isVisual && mime?.startsWith("video/") == true -> VideoThumbnail(
+                uri = Uri.fromFile(entry.file),
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
             isVisual -> AsyncImage(
                 model = entry.file,
                 contentDescription = null,

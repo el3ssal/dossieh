@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Internal storage root (Environment.getExternalStorageDirectory). -->
     <external-path name="external" path="." />
+    <!-- App-specific dirs on internal + removable volumes (SD/USB). -->
+    <external-files-path name="external_files" path="." />
+    <external-cache-path name="external_cache" path="." />
     <files-path name="files" path="." />
     <cache-path name="cache" path="." />
+    <!-- Removable volumes live outside external-path (e.g. /storage/XXXX-XXXX
+         on SD/USB); root-path lets FileProvider mint grantable uris for them.
+         Uris are only shared per-file with an explicit read grant. -->
+    <root-path name="root" path="." />
 </paths>

@@ -86,6 +86,8 @@ class MediaRepository(private val resolver: ContentResolver) {
         projection: Array<String>,
         limit: Int?,
         offset: Int,
+        sort: SortField = SortField.DATE,
+        ascending: Boolean = false,
     ): Cursor? {
         val (sel, args) = selection(category)
         val uri = collection(category)
@@ -97,11 +99,15 @@ class MediaRepository(private val resolver: ContentResolver) {
                 }
                 putStringArray(
                     ContentResolver.QUERY_ARG_SORT_COLUMNS,
-                    arrayOf(MediaStore.MediaColumns.DATE_MODIFIED),
+                    arrayOf(sort.column()),
                 )
                 putInt(
                     ContentResolver.QUERY_ARG_SORT_DIRECTION,
-                    ContentResolver.QUERY_SORT_DIRECTION_DESCENDING,
+                    if (ascending) {
+                        ContentResolver.QUERY_SORT_DIRECTION_ASCENDING
+                    } else {
+                        ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+                    },
                 )
                 if (limit != null) {
                     putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
@@ -111,12 +117,12 @@ class MediaRepository(private val resolver: ContentResolver) {
             resolver.query(uri, projection, bundle, null)
         } else {
             // Pre-API-26 providers accept LIMIT/OFFSET in the sort order.
-            val sort = buildString {
-                append("${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
+            val sortOrder = buildString {
+                append("${sort.column()} ${if (ascending) "ASC" else "DESC"}")
                 if (limit != null) append(" LIMIT $limit OFFSET $offset")
             }
             @Suppress("DEPRECATION")
-            resolver.query(uri, projection, sel, args, sort)
+            resolver.query(uri, projection, sel, args, sortOrder)
         }
     }
 
@@ -143,7 +149,7 @@ class MediaRepository(private val resolver: ContentResolver) {
         CategoryStats(count, size)
     }
 
-    /** One page of items, newest first. */
+    /** One page of items in the user-chosen order. */
     suspend fun page(
         category: Category,
         offset: Int,
@@ -161,7 +167,7 @@ class MediaRepository(private val resolver: ContentResolver) {
             )
             val items = mutableListOf<MediaItem>()
             runCatching {
-                query(category, projection, limit, offset)?.use { cursor ->
+                query(category, projection, limit, offset, sort, ascending)?.use { cursor ->
                     val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val nameIdx =
                         cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
