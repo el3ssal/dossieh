@@ -140,6 +140,7 @@ fun DossiehApp() {
     val prefs = remember { Prefs(context) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var viewer by remember { mutableStateOf<ViewerTarget?>(null) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var permissionAsked by remember { mutableStateOf(false) }
 
@@ -153,6 +154,11 @@ fun DossiehApp() {
     BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
 
     DossiehTheme(mode = themeMode) {
+        viewer?.let { target ->
+            BackHandler { viewer = null }
+            ViewerScreen(target) { viewer = null }
+            return@DossiehTheme
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             bottomBar = {
@@ -211,13 +217,16 @@ fun DossiehApp() {
                             category = (screen as Screen.CategoryScreen).category,
                             prefs = prefs,
                             onBack = { screen = Screen.Home },
+                            onOpen = { viewer = it },
                         )
                     screen is Screen.SearchScreen -> SearchList(
                         onBack = { screen = Screen.Home },
+                        onOpen = { viewer = it },
                     )
                     screen is Screen.BrowseScreen -> BrowseList(
                         prefs = prefs,
                         onBack = { screen = Screen.Home },
+                        onOpen = { viewer = it },
                     )
                     screen is Screen.SettingsScreen -> SettingsList(
                         prefs = prefs,
@@ -656,7 +665,12 @@ private fun CategoryCard(ui: CategoryUi, stats: CategoryStats?, onClick: () -> U
 // ----------------------------------------------------------------- category
 
 @Composable
-private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
+private fun CategoryList(
+    category: Category,
+    prefs: Prefs,
+    onBack: () -> Unit,
+    onOpen: (ViewerTarget) -> Unit,
+) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
     val items = remember(category) { mutableStateListOf<MediaItem>() }
@@ -814,7 +828,9 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaTile(item)
+                    MediaTile(item) {
+                        onOpen(ViewerTarget(item.uri, item.name, item.mimeType))
+                    }
                 }
                 if (loading) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -832,7 +848,9 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaRow(item)
+                    MediaRow(item) {
+                        onOpen(ViewerTarget(item.uri, item.name, item.mimeType))
+                    }
                 }
                 if (loading) {
                     item {
@@ -852,9 +870,9 @@ private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MediaTile(item: MediaItem) {
+private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
     val context = LocalContext.current
-    Column {
+    Column(modifier = Modifier.clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -902,13 +920,14 @@ private fun MediaTile(item: MediaItem) {
 }
 
 @Composable
-private fun MediaRow(item: MediaItem) {
+private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
     val context = LocalContext.current
     val isVisual = item.mimeType?.startsWith("image/") == true ||
         item.mimeType?.startsWith("video/") == true
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(enabled = onClick != null) { onClick?.invoke() }
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1185,7 +1204,7 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
  * walking, ever.
  */
 @Composable
-private fun SearchList(onBack: () -> Unit) {
+private fun SearchList(onBack: () -> Unit, onOpen: (ViewerTarget) -> Unit) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
     var query by remember { mutableStateOf("") }
@@ -1267,7 +1286,9 @@ private fun SearchList(onBack: () -> Unit) {
             }
             else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(results, key = { it.uri.toString() }) { item ->
-                    MediaRow(item)
+                    MediaRow(item) {
+                        onOpen(ViewerTarget(item.uri, item.name, item.mimeType))
+                    }
                 }
                 if (loading) {
                     item {
@@ -1365,7 +1386,11 @@ private fun openFile(context: Context, file: File) {
 }
 
 @Composable
-private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
+private fun BrowseList(
+    prefs: Prefs,
+    onBack: () -> Unit,
+    onOpen: (ViewerTarget) -> Unit,
+) {
     val context = LocalContext.current
     val roots = remember { BrowseRepository.roots(context) }
     var root by remember { mutableStateOf(roots.firstOrNull()) }
@@ -1537,7 +1562,21 @@ private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
                         if (entry.isDirectory) {
                             currentDir = entry.file
                         } else {
-                            openFile(context, entry.file)
+                            val mime = MimeTypeMap.getSingleton()
+                                .getMimeTypeFromExtension(
+                                    entry.file.extension.lowercase(),
+                                )
+                            if (isViewable(mime, entry.file.name)) {
+                                onOpen(
+                                    ViewerTarget(
+                                        Uri.fromFile(entry.file),
+                                        entry.file.name,
+                                        mime,
+                                    ),
+                                )
+                            } else {
+                                openFile(context, entry.file)
+                            }
                         }
                     }
                 }
