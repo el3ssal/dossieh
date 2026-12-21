@@ -78,4 +78,6 @@
     <string name="mini_close">إيقاف الصوت</string>
     <string name="open_in_browse">ده فولدر، افتحه من خانة التصفح</string>
     <string name="perm_category_missing">صلاحية النوع ده من الملفات مش مفعّلة، فالخانة دي مش هتقدر تعرض حاجة. فعّلها عشان تشوف ملفاتك هنا.</string>
+    <string name="action_rotate">تدوير</string>
+    <string name="rotate_screen">تدوير الشاشة</string>
 </resources>

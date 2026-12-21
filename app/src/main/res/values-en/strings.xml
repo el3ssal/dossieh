@@ -76,4 +76,6 @@
     <string name="mini_close">Stop audio</string>
     <string name="open_in_browse">This is a folder — open it from Browse</string>
     <string name="perm_category_missing">Permission for this file type is off, so this category cannot show anything. Allow it to see your files here.</string>
+    <string name="action_rotate">Rotate</string>
+    <string name="rotate_screen">Rotate screen</string>
 </resources>

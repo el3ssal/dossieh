@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -25,6 +27,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +58,8 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
@@ -567,9 +572,16 @@ private fun ImagePager(
         pageCount = { session.items.size },
     )
     var zoomed by remember { mutableStateOf(false) }
+    // View rotation (degrees) for one page only; swiping to another image
+    // starts it unrotated. The file itself is never modified.
+    var rotationPage by remember { mutableIntStateOf(session.index) }
+    var rotation by remember { mutableIntStateOf(0) }
     LaunchedEffect(pagerState.currentPage) {
         zoomed = false
         onIndexChanged(pagerState.currentPage)
+    }
+    LaunchedEffect(pagerState.settledPage) {
+        if (pagerState.settledPage != rotationPage) rotation = 0
     }
     Box(Modifier.fillMaxSize()) {
         HorizontalPager(
@@ -579,6 +591,7 @@ private fun ImagePager(
         ) { page ->
             ImagePage(
                 target = session.items[page],
+                rotation = if (page == rotationPage) rotation else 0,
                 onToggleChrome = onToggleChrome,
             ) { isZoomed ->
                 if (page == pagerState.currentPage) zoomed = isZoomed
@@ -587,6 +600,13 @@ private fun ImagePager(
         if (chromeVisible) {
             ImageActions(
                 target = session.items[pagerState.currentPage],
+                onRotate = {
+                    val base =
+                        if (rotationPage == pagerState.currentPage) rotation
+                        else 0
+                    rotationPage = pagerState.currentPage
+                    rotation = (base + 90) % 360
+                },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -597,6 +617,7 @@ private fun ImagePager(
 @Composable
 private fun ImagePage(
     target: ViewerTarget,
+    rotation: Int,
     onToggleChrome: () -> Unit,
     onZoomChanged: (Boolean) -> Unit,
 ) {
@@ -607,10 +628,9 @@ private fun ImagePage(
         offset = if (scale > 1f) offset + panChange else Offset.Zero
         onZoomChanged(scale > 1.01f)
     }
-    AsyncImage(
-        model = target.uri,
-        contentDescription = target.name,
-        contentScale = ContentScale.Fit,
+    // Gestures live on the full-screen box so tap/pinch work everywhere,
+    // even when the image box is dimension-swapped for 90/270 rotation.
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(target.uri) {
@@ -623,20 +643,41 @@ private fun ImagePage(
                     },
                 )
             }
-            .graphicsLayer(
-                scaleX = scale,
-                scaleY = scale,
-                translationX = offset.x,
-                translationY = offset.y,
-            )
             // Pan only while zoomed; at 1x horizontal drags belong to the
             // pager so swiping between images always works.
             .transformable(state, canPan = { scale > 1.01f }),
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        val sideways = rotation % 180 != 0
+        AsyncImage(
+            model = target.uri,
+            contentDescription = target.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                // Rotating a W x H box by 90 degrees makes it H x W on
+                // screen; laying the image out in an H x W box first means
+                // the rotated result fits the screen exactly, unclipped.
+                .then(
+                    if (sideways) Modifier.size(maxHeight, maxWidth)
+                    else Modifier.fillMaxSize(),
+                )
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y,
+                    rotationZ = rotation.toFloat(),
+                ),
+        )
+    }
 }
 
 @Composable
-private fun ImageActions(target: ViewerTarget, modifier: Modifier = Modifier) {
+private fun ImageActions(
+    target: ViewerTarget,
+    onRotate: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     var showDetails by remember(target.uri) { mutableStateOf(false) }
     Row(
@@ -686,6 +727,9 @@ private fun ImageActions(target: ViewerTarget, modifier: Modifier = Modifier) {
                     Toast.LENGTH_SHORT,
                 ).show()
             }
+        }
+        ImageAction(Icons.Filled.RotateRight, R.string.action_rotate) {
+            onRotate()
         }
         ImageAction(Icons.Filled.Info, R.string.action_details) {
             showDetails = true
@@ -809,6 +853,24 @@ private fun VideoViewer(
     LaunchedEffect(pagerState.currentPage) {
         if (!started) onIndexChanged(pagerState.currentPage)
     }
+    // Rotate button forces landscape/portrait; leaving the viewer always
+    // restores the system default (unspecified) orientation.
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    DisposableEffect(Unit) {
+        onDispose {
+            context.findActivity()?.requestedOrientation =
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    fun toggleOrientation() {
+        val activity = context.findActivity() ?: return
+        activity.requestedOrientation =
+            if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+    }
 
     fun playPage(page: Int) {
         if (player.currentMediaItemIndex != page) player.seekTo(page, 0L)
@@ -861,7 +923,7 @@ private fun VideoViewer(
                     }
                 }
             }
-            if (chromeVisible && session.items.size > 1) {
+            if (chromeVisible) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -924,6 +986,16 @@ private fun VideoViewer(
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { toggleOrientation() }) {
+                        Icon(
+                            Icons.Filled.ScreenRotation,
+                            contentDescription = stringResource(
+                                R.string.rotate_screen,
+                            ),
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
                 }
             }
         } else {
@@ -944,6 +1016,7 @@ private fun VideoViewer(
                 onSpeedIndexChange = { speedIndex = it },
                 onToggleChrome = onToggleChrome,
                 onMinimize = null,
+                onRotateScreen = { toggleOrientation() },
             )
         }
         LockButton(
@@ -1043,6 +1116,7 @@ private fun AudioViewer(
                 onSpeedIndexChange = { AudioPlayback.speedIndex = it },
                 onToggleChrome = onToggleChrome,
                 onMinimize = onMinimize,
+                onRotateScreen = null,
             )
         }
         LockButton(
@@ -1114,6 +1188,7 @@ private fun PlayerChrome(
     onSpeedIndexChange: (Int) -> Unit,
     onToggleChrome: () -> Unit,
     onMinimize: (() -> Unit)?,
+    onRotateScreen: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1477,8 +1552,22 @@ private fun PlayerChrome(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    // Keeps the transport centered opposite the speed button.
-                    Spacer(Modifier.size(64.dp))
+                    // Rotate (video) opposite the speed button, keeping the
+                    // transport centered; audio keeps a plain spacer.
+                    if (onRotateScreen != null) {
+                        IconButton(onClick = onRotateScreen) {
+                            Icon(
+                                Icons.Filled.ScreenRotation,
+                                contentDescription = stringResource(
+                                    R.string.rotate_screen,
+                                ),
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.size(64.dp))
+                    }
                 }
             }
         }
