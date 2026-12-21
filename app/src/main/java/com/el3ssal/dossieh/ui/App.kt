@@ -2,6 +2,7 @@ package com.el3ssal.dossieh.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -130,6 +131,7 @@ private sealed interface Screen {
     data object SettingsScreen : Screen
     data object SearchScreen : Screen
     data object BrowseScreen : Screen
+    data object AboutScreen : Screen
 }
 
 private const val PAGE_SIZE = 100
@@ -141,6 +143,7 @@ fun DossiehApp() {
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var viewer by remember { mutableStateOf<ViewerSession?>(null) }
+    var viewerAudioResume by remember { mutableStateOf(true) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var permissionAsked by remember { mutableStateOf(false) }
 
@@ -155,13 +158,24 @@ fun DossiehApp() {
 
     DossiehTheme(mode = themeMode) {
         viewer?.let { session ->
+            // Leaving the audio viewer minimizes it: playback continues in
+            // the mini-player bar instead of stopping.
             BackHandler { viewer = null }
-            ViewerScreen(session) { viewer = null }
+            ViewerScreen(session, audioResume = viewerAudioResume) {
+                viewer = null
+            }
             return@DossiehTheme
         }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             bottomBar = {
+                Column {
+                if (mediaGranted) {
+                    AudioMiniPlayer { session ->
+                        viewerAudioResume = false
+                        viewer = session
+                    }
+                }
                 if (mediaGranted && screen !is Screen.SearchScreen) {
                     NavigationBar {
                         NavigationBarItem(
@@ -200,6 +214,7 @@ fun DossiehApp() {
                         )
                     }
                 }
+                }
             },
         ) { innerPadding ->
             Box(
@@ -217,16 +232,16 @@ fun DossiehApp() {
                             category = (screen as Screen.CategoryScreen).category,
                             prefs = prefs,
                             onBack = { screen = Screen.Home },
-                            onOpen = { viewer = it },
+                            onOpen = { viewerAudioResume = true; viewer = it },
                         )
                     screen is Screen.SearchScreen -> SearchList(
                         onBack = { screen = Screen.Home },
-                        onOpen = { viewer = it },
+                        onOpen = { viewerAudioResume = true; viewer = it },
                     )
                     screen is Screen.BrowseScreen -> BrowseList(
                         prefs = prefs,
                         onBack = { screen = Screen.Home },
-                        onOpen = { viewer = it },
+                        onOpen = { viewerAudioResume = true; viewer = it },
                     )
                     screen is Screen.SettingsScreen -> SettingsList(
                         prefs = prefs,
@@ -236,6 +251,10 @@ fun DossiehApp() {
                             prefs.themeMode = it
                         },
                         onBack = { screen = Screen.Home },
+                        onAbout = { screen = Screen.AboutScreen },
+                    )
+                    screen is Screen.AboutScreen -> AboutScreen(
+                        onBack = { screen = Screen.SettingsScreen },
                     )
                     else -> HomeScreen(
                         prefs = prefs,
@@ -829,7 +848,7 @@ private fun CategoryList(
             ) {
                 items(items, key = { it.uri.toString() }) { item ->
                     MediaTile(item) {
-                        onOpen(viewerSession(items.map { ViewerTarget(it.uri, it.name, it.mimeType) }, ViewerTarget(item.uri, item.name, item.mimeType)))
+                        openMediaItem(context, item, items, onOpen)
                     }
                 }
                 if (loading) {
@@ -849,7 +868,7 @@ private fun CategoryList(
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(items, key = { it.uri.toString() }) { item ->
                     MediaRow(item) {
-                        onOpen(viewerSession(items.map { ViewerTarget(it.uri, it.name, it.mimeType) }, ViewerTarget(item.uri, item.name, item.mimeType)))
+                        openMediaItem(context, item, items, onOpen)
                     }
                 }
                 if (loading) {
@@ -880,12 +899,19 @@ private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
                 .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            AsyncImage(
-                model = item.uri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (item.mimeType?.startsWith("video/") == true) {
+                VideoThumbnail(
+                    uri = item.uri,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = item.uri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             if (item.mimeType?.startsWith("video/") == true) {
                 Box(
                     modifier = Modifier
@@ -931,7 +957,15 @@ private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isVisual) {
+        if (isVisual && item.mimeType?.startsWith("video/") == true) {
+            VideoThumbnail(
+                uri = item.uri,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+        } else if (isVisual) {
             AsyncImage(
                 model = item.uri,
                 contentDescription = null,
@@ -989,12 +1023,123 @@ private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
 
 // ----------------------------------------------------------------- settings
 
+
+/** About is its own page (Ahmed, 21 Dec 2026), opened from Settings. */
+@Composable
+private fun AboutScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    BackHandler { onBack() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                )
+            }
+            Text(
+                text = stringResource(R.string.about_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(
+                R.string.about_version,
+                remember {
+                    runCatching {
+                        context.packageManager
+                            .getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull() ?: ""
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(
+                                "https://github.com/el3ssal/dossieh/releases/latest",
+                            ),
+                        ),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.about_updates))
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://ko-fi.com/el3ssal"),
+                        ),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.about_support))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = stringResource(R.string.about_hosting),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/el3ssal/dossieh"),
+                        ),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.about_github))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
 @Composable
 private fun SettingsList(
     prefs: Prefs,
     themeMode: DossiehThemeMode?,
     onThemeChange: (DossiehThemeMode?) -> Unit,
     onBack: () -> Unit,
+    onAbout: () -> Unit,
 ) {
     val context = LocalContext.current
     var language by remember { mutableStateOf(prefs.language) }
@@ -1120,75 +1265,26 @@ private fun SettingsList(
                     }
                 }
             }
-            SettingsHeader(stringResource(R.string.about_title))
-            Text(
-                text = stringResource(
-                    R.string.about_version,
-                    remember {
-                        runCatching {
-                            context.packageManager
-                                .getPackageInfo(context.packageName, 0).versionName
-                        }.getOrNull() ?: ""
-                    },
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse(
-                                    "https://github.com/el3ssal/dossieh/releases/latest",
-                                ),
-                            ),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onAbout)
+                    .padding(horizontal = 8.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(stringResource(R.string.about_updates))
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://ko-fi.com/el3ssal"),
-                            ),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.about_support))
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = stringResource(R.string.about_hosting),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/el3ssal/dossieh"),
-                            ),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.about_github))
+                Text(
+                    text = stringResource(R.string.about_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "›",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -1357,7 +1453,7 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
             else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(results, key = { it.uri.toString() }) { item ->
                     MediaRow(item) {
-                        onOpen(viewerSession(results.map { ViewerTarget(it.uri, it.name, it.mimeType) }, ViewerTarget(item.uri, item.name, item.mimeType)))
+                        openMediaItem(context, item, results, onOpen)
                     }
                 }
                 if (loading) {
@@ -1436,14 +1532,36 @@ private fun SortChips(
     }
 }
 
-private fun openFile(context: Context, file: File) {
-    val isApk = file.extension.equals("apk", ignoreCase = true)
-    val mime = if (isApk) {
-        "application/vnd.android.package-archive"
-    } else {
-        MimeTypeMap.getSingleton()
-            .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+/** Explicit mime for types MimeTypeMap sometimes misses. */
+private fun mimeForName(name: String, fallback: String?): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "apk" -> "application/vnd.android.package-archive"
+        "zip" -> "application/zip"
+        "rar" -> "application/vnd.rar"
+        "7z" -> "application/x-7z-compressed"
+        "tar" -> "application/x-tar"
+        "gz" -> "application/gzip"
+        else -> fallback
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "*/*"
     }
+}
+
+/**
+ * Open a file Dossieh does not view itself (APK, ZIP, anything unknown)
+ * with another app. Never blocks the main thread and never routes these
+ * into the internal viewer.
+ */
+private fun openExternalUri(
+    context: Context,
+    uri: Uri,
+    name: String,
+    mimeType: String?,
+) {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val isApk = ext == "apk"
+    val mime = mimeForName(name, mimeType)
     // Installing needs the per-app "install unknown apps" grant on
     // Android 8+; without it the system installer can stall silently.
     if (isApk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -1465,21 +1583,60 @@ private fun openFile(context: Context, file: File) {
         return
     }
     runCatching {
-        val uri = FileProvider.getUriForFile(
-            context, "${context.packageName}.fileprovider", file,
-        )
+        val shareable = shareableUri(context, uri)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
+            setDataAndType(shareable, mime)
+            clipData = ClipData.newRawUri(name, shareable)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (isApk) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(
-            if (isApk) intent else Intent.createChooser(intent, file.name),
-        )
+        if (isApk) {
+            context.startActivity(intent)
+        } else {
+            val chooser = Intent.createChooser(intent, name).apply {
+                clipData = ClipData.newRawUri(name, shareable)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
+        }
     }.onFailure {
         Toast.makeText(
             context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
         ).show()
+    }
+}
+
+private fun openFile(context: Context, file: File) {
+    val mime = MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(file.extension.lowercase())
+    openExternalUri(context, Uri.fromFile(file), file.name, mime)
+}
+
+/**
+ * Category/search tap routing: viewable files open inside Dossieh,
+ * everything else (APK, ZIP, unknown) goes to another app, and folder
+ * entries that leak into Downloads/Recent get an honest message instead
+ * of the viewer error.
+ */
+private fun openMediaItem(
+    context: Context,
+    item: MediaItem,
+    items: List<MediaItem>,
+    onOpen: (ViewerSession) -> Unit,
+) {
+    when {
+        isViewable(item.mimeType, item.name) -> onOpen(
+            viewerSession(
+                items.map { ViewerTarget(it.uri, it.name, it.mimeType, it.sizeBytes) },
+                ViewerTarget(item.uri, item.name, item.mimeType, item.sizeBytes),
+            ),
+        )
+        item.mimeType == null &&
+            !item.name.contains('.') -> Toast.makeText(
+            context,
+            context.getString(R.string.open_in_browse),
+            Toast.LENGTH_SHORT,
+        ).show()
+        else -> openExternalUri(context, item.uri, item.name, item.mimeType)
     }
 }
 
@@ -1694,6 +1851,7 @@ private fun BrowseList(
                                                 .getMimeTypeFromExtension(
                                                     e.file.extension.lowercase(),
                                                 ),
+                                            e.sizeBytes,
                                         )
                                     }
                                 onOpen(
@@ -1703,6 +1861,7 @@ private fun BrowseList(
                                             Uri.fromFile(entry.file),
                                             entry.file.name,
                                             mime,
+                                            entry.sizeBytes,
                                         ),
                                     ),
                                 )
@@ -1745,6 +1904,13 @@ private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
                     tint = Color(0xFFD97706),
                 )
             }
+            isVisual && mime?.startsWith("video/") == true -> VideoThumbnail(
+                uri = Uri.fromFile(entry.file),
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
             isVisual -> AsyncImage(
                 model = entry.file,
                 contentDescription = null,

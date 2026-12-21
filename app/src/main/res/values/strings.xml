@@ -67,4 +67,14 @@
     <string name="about_github">صفحة المشروع على GitHub</string>
     <string name="about_hosting">دوسيه برنامج حر ومفتوح المصدر (GPL-3.0). أي حد يقدر يستضيفه وينشره على حسابه، بشرط وحيد: يفضل اسم المطوّر الأصلي أحمد العسال مذكورًا في صفحة «عن البرنامج».</string>
     <string name="about_support">ادعم المطوّر على Ko-fi ☕</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_open_with">فتح بواسطة</string>
+    <string name="action_details">التفاصيل</string>
+    <string name="details_size">الحجم: %1$s</string>
+    <string name="details_type">النوع: %1$s</string>
+    <string name="close">إغلاق</string>
+    <string name="lock">قفل المشغّل</string>
+    <string name="unlock">فك القفل</string>
+    <string name="mini_close">إيقاف الصوت</string>
+    <string name="open_in_browse">ده فولدر، افتحه من خانة التصفح</string>
 </resources>

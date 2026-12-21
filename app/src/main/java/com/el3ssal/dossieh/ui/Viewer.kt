@@ -1,12 +1,25 @@
 package com.el3ssal.dossieh.ui
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
+import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.text.format.Formatter
+import android.util.LruCache
+import android.util.Size
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -31,17 +44,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,19 +95,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.el3ssal.dossieh.R
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-data class ViewerTarget(val uri: Uri, val name: String, val mimeType: String?)
+data class ViewerTarget(
+    val uri: Uri,
+    val name: String,
+    val mimeType: String?,
+    val sizeBytes: Long = 0L,
+)
 
 /** A playlist of same-kind files so the viewer can swipe between them. */
 data class ViewerSession(val items: List<ViewerTarget>, val index: Int)
@@ -120,12 +150,292 @@ fun viewerSession(all: List<ViewerTarget>, tapped: ViewerTarget): ViewerSession 
     return ViewerSession(if (same.isEmpty()) listOf(tapped) else same, index)
 }
 
+/** file:// uris must go through FileProvider before leaving the app. */
+internal fun shareableUri(context: Context, uri: Uri): Uri =
+    if (uri.scheme == "file") {
+        FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", File(uri.path.orEmpty()),
+        )
+    } else {
+        uri
+    }
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return ctx as? Activity
+}
+
+// ---------------------------------------------------------- video thumbnails
+
+/**
+ * Coil has no video decoder in this build, so video thumbnails come from
+ * Android itself: ContentResolver.loadThumbnail on API 29+, otherwise a
+ * MediaMetadataRetriever frame. Results are memory-cached; loading runs on
+ * IO so grids stay smooth.
+ */
+private object VideoThumbCache {
+    private val cache = LruCache<String, Bitmap>(240)
+
+    fun get(uri: Uri): Bitmap? = synchronized(cache) { cache.get(uri.toString()) }
+    fun put(uri: Uri, bitmap: Bitmap) {
+        synchronized(cache) { cache.put(uri.toString(), bitmap) }
+    }
+}
+
+private fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? {
+    VideoThumbCache.get(uri)?.let { return it }
+    val bitmap = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            uri.scheme == "content"
+        ) {
+            context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
+        } else {
+            null
+        }
+    }.getOrNull() ?: runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (uri.scheme == "file") {
+                retriever.setDataSource(uri.path)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val frame = retriever.getFrameAtTime(
+                1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            ) ?: retriever.frameAtTime
+            frame?.let { scaleDown(it, 512) }
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+    if (bitmap != null) VideoThumbCache.put(uri, bitmap)
+    return bitmap
+}
+
+private fun scaleDown(bitmap: Bitmap, maxSide: Int): Bitmap {
+    val largest = maxOf(bitmap.width, bitmap.height)
+    if (largest <= maxSide) return bitmap
+    val ratio = maxSide.toFloat() / largest
+    return Bitmap.createScaledBitmap(
+        bitmap,
+        (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
+        (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
+        true,
+    )
+}
+
 @Composable
-fun ViewerScreen(session: ViewerSession, onBack: () -> Unit) {
+fun VideoThumbnail(
+    uri: Uri,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    val context = LocalContext.current
+    var bitmap by remember(uri) { mutableStateOf(VideoThumbCache.get(uri)) }
+    LaunchedEffect(uri) {
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.IO) {
+                loadVideoThumbnail(context.applicationContext, uri)
+            }
+        }
+    }
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        val current = bitmap
+        if (current != null) {
+            Image(
+                bitmap = current.asImageBitmap(),
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                Icons.Filled.Movie,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(36.dp),
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------- audio control
+
+/**
+ * App-level audio player. It outlives the full-screen viewer so playback
+ * continues in the mini-player bar; only the mini-player close button (or a
+ * new audio session) stops it.
+ */
+object AudioPlayback {
+    var session by mutableStateOf<ViewerSession?>(null)
+        private set
+    var currentIndex by mutableIntStateOf(0)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+    var speedIndex by mutableIntStateOf(SPEEDS.indexOf(1f))
+
+    var player: ExoPlayer? by mutableStateOf(null)
+        private set
+
+    val isActive: Boolean get() = player != null && session != null
+    val currentTarget: ViewerTarget?
+        get() = session?.items?.getOrNull(currentIndex)
+
+    fun start(context: Context, newSession: ViewerSession, resume: Boolean) {
+        val existing = player
+        val samePlaylist = session?.items?.map { it.uri } ==
+            newSession.items.map { it.uri }
+        if (existing != null && samePlaylist) {
+            session = newSession
+            if (newSession.index != currentIndex) {
+                existing.seekTo(newSession.index, 0L)
+                currentIndex = newSession.index
+            }
+            if (resume) existing.play()
+            return
+        }
+        existing?.release()
+        val created = ExoPlayer.Builder(context.applicationContext).build()
+        created.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(
+                mediaItem: ExoMediaItem?,
+                reason: Int,
+            ) {
+                currentIndex = created.currentMediaItemIndex
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        })
+        created.setMediaItems(
+            newSession.items.map { ExoMediaItem.fromUri(it.uri) },
+            newSession.index,
+            0L,
+        )
+        created.setPlaybackSpeed(SPEEDS[speedIndex])
+        created.prepare()
+        created.playWhenReady = resume
+        player = created
+        session = newSession
+        currentIndex = newSession.index
+        isPlaying = resume
+    }
+
+    fun toggle() {
+        val current = player ?: return
+        if (current.isPlaying) current.pause() else current.play()
+    }
+
+    fun next() {
+        val current = player ?: return
+        if (current.hasNextMediaItem()) current.seekToNextMediaItem()
+    }
+
+    fun previous() {
+        val current = player ?: return
+        if (current.hasPreviousMediaItem()) current.seekToPreviousMediaItem()
+    }
+
+    fun stop() {
+        player?.release()
+        player = null
+        session = null
+        currentIndex = 0
+        isPlaying = false
+    }
+}
+
+/** Bottom bar shown while audio keeps playing outside the viewer. */
+@Composable
+fun AudioMiniPlayer(onOpen: (ViewerSession) -> Unit) {
+    val target = AudioPlayback.currentTarget ?: return
+    if (!AudioPlayback.isActive) return
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    AudioPlayback.session?.let { session ->
+                        onOpen(session.copy(index = AudioPlayback.currentIndex))
+                    }
+                }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFFF59E0B), Color(0xFFDB2777)),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.LibraryMusic,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Spacer(Modifier.size(12.dp))
+            Text(
+                text = target.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { AudioPlayback.previous() }) {
+                Icon(Icons.Filled.SkipPrevious, contentDescription = null)
+            }
+            IconButton(onClick = { AudioPlayback.toggle() }) {
+                Icon(
+                    if (AudioPlayback.isPlaying) Icons.Filled.Pause
+                    else Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                )
+            }
+            IconButton(onClick = { AudioPlayback.next() }) {
+                Icon(Icons.Filled.SkipNext, contentDescription = null)
+            }
+            IconButton(onClick = { AudioPlayback.stop() }) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.mini_close),
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------- viewer
+
+@Composable
+fun ViewerScreen(
+    session: ViewerSession,
+    audioResume: Boolean = true,
+    onBack: () -> Unit,
+) {
     val first = session.items[session.index.coerceIn(0, session.items.lastIndex)]
     val kind = viewerKind(first.mimeType, first.name)
     var currentIndex by remember(session) { mutableIntStateOf(session.index) }
+    var chromeVisible by remember(session) { mutableStateOf(true) }
+    var locked by remember(session) { mutableStateOf(false) }
     val current = session.items[currentIndex.coerceIn(0, session.items.lastIndex)]
+    val showChrome = chromeVisible && !locked
 
     Box(
         modifier = Modifier
@@ -133,58 +443,89 @@ fun ViewerScreen(session: ViewerSession, onBack: () -> Unit) {
             .background(Color.Black),
     ) {
         when (kind) {
-            ViewerKind.IMAGE -> ImagePager(session) { currentIndex = it }
-            ViewerKind.VIDEO, ViewerKind.AUDIO -> PlayerViewer(
+            ViewerKind.IMAGE -> ImagePager(
                 session = session,
-                audioOnly = kind == ViewerKind.AUDIO,
+                chromeVisible = showChrome,
+                onToggleChrome = { chromeVisible = !chromeVisible },
                 onIndexChanged = { currentIndex = it },
             )
+            ViewerKind.VIDEO -> VideoViewer(
+                session = session,
+                chromeVisible = showChrome,
+                locked = locked,
+                onLockedChange = { locked = it },
+                onToggleChrome = { chromeVisible = !chromeVisible },
+                onIndexChanged = { currentIndex = it },
+            )
+            ViewerKind.AUDIO -> AudioViewer(
+                session = session,
+                resume = audioResume,
+                chromeVisible = showChrome,
+                locked = locked,
+                onLockedChange = { locked = it },
+                onToggleChrome = { chromeVisible = !chromeVisible },
+                onIndexChanged = { currentIndex = it },
+                onMinimize = onBack,
+            )
             ViewerKind.PDF -> PdfViewer(first)
-            else -> TextViewer(first)
+            ViewerKind.TEXT -> TextViewer(first)
+            ViewerKind.OTHER -> ViewerError()
         }
         // Top bar sits below the status bar, over a readable gradient.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent),
-                    ),
-                )
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Images/players toggle it with a tap; PDF/text always show it.
+        if (showChrome || kind == ViewerKind.PDF || kind == ViewerKind.TEXT ||
+            kind == ViewerKind.OTHER
         ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.back),
-                    tint = Color.White,
-                )
-            }
-            Text(
-                text = current.name,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (session.items.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent),
+                        ),
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.back),
+                        tint = Color.White,
+                    )
+                }
                 Text(
-                    text = "${currentIndex + 1} / ${session.items.size}",
-                    color = Color.White.copy(alpha = 0.8f),
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 10.dp),
+                    text = current.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (session.items.size > 1) {
+                    Text(
+                        text = "${currentIndex + 1} / ${session.items.size}",
+                        color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
             }
         }
     }
 }
 
+// -------------------------------------------------------------------- image
+
 @Composable
-private fun ImagePager(session: ViewerSession, onIndexChanged: (Int) -> Unit) {
+private fun ImagePager(
+    session: ViewerSession,
+    chromeVisible: Boolean,
+    onToggleChrome: () -> Unit,
+    onIndexChanged: (Int) -> Unit,
+) {
     val pagerState = rememberPagerState(
         initialPage = session.index,
         pageCount = { session.items.size },
@@ -194,19 +535,34 @@ private fun ImagePager(session: ViewerSession, onIndexChanged: (Int) -> Unit) {
         zoomed = false
         onIndexChanged(pagerState.currentPage)
     }
-    HorizontalPager(
-        state = pagerState,
-        userScrollEnabled = !zoomed,
-        modifier = Modifier.fillMaxSize(),
-    ) { page ->
-        ImagePage(session.items[page]) { isZoomed ->
-            if (page == pagerState.currentPage) zoomed = isZoomed
+    Box(Modifier.fillMaxSize()) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !zoomed,
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            ImagePage(
+                target = session.items[page],
+                onToggleChrome = onToggleChrome,
+            ) { isZoomed ->
+                if (page == pagerState.currentPage) zoomed = isZoomed
+            }
+        }
+        if (chromeVisible) {
+            ImageActions(
+                target = session.items[pagerState.currentPage],
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
 
 @Composable
-private fun ImagePage(target: ViewerTarget, onZoomChanged: (Boolean) -> Unit) {
+private fun ImagePage(
+    target: ViewerTarget,
+    onToggleChrome: () -> Unit,
+    onZoomChanged: (Boolean) -> Unit,
+) {
     var scale by remember(target.uri) { mutableFloatStateOf(1f) }
     var offset by remember(target.uri) { mutableStateOf(Offset.Zero) }
     val state = rememberTransformableState { zoomChange, panChange, _ ->
@@ -222,6 +578,7 @@ private fun ImagePage(target: ViewerTarget, onZoomChanged: (Boolean) -> Unit) {
             .fillMaxSize()
             .pointerInput(target.uri) {
                 detectTapGestures(
+                    onTap = { onToggleChrome() },
                     onDoubleTap = {
                         scale = if (scale > 1.01f) 1f else 2.5f
                         if (scale == 1f) offset = Offset.Zero
@@ -235,9 +592,120 @@ private fun ImagePage(target: ViewerTarget, onZoomChanged: (Boolean) -> Unit) {
                 translationX = offset.x,
                 translationY = offset.y,
             )
-            .transformable(state),
+            // Pan only while zoomed; at 1x horizontal drags belong to the
+            // pager so swiping between images always works.
+            .transformable(state, canPan = { scale > 1.01f }),
     )
 }
+
+@Composable
+private fun ImageActions(target: ViewerTarget, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var showDetails by remember(target.uri) { mutableStateOf(false) }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                ),
+            )
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ImageAction(Icons.Filled.Share, R.string.action_share) {
+            runCatching {
+                val uri = shareableUri(context, target.uri)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = target.mimeType ?: "image/*"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(target.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, target.name))
+            }.onFailure {
+                Toast.makeText(
+                    context, context.getString(R.string.open_failed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        ImageAction(Icons.Filled.OpenInNew, R.string.action_open_with) {
+            runCatching {
+                val uri = shareableUri(context, target.uri)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, target.mimeType ?: "image/*")
+                    clipData = ClipData.newRawUri(target.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(intent, target.name).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(chooser)
+            }.onFailure {
+                Toast.makeText(
+                    context, context.getString(R.string.open_failed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        ImageAction(Icons.Filled.Info, R.string.action_details) {
+            showDetails = true
+        }
+    }
+    if (showDetails) {
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text(target.name) },
+            text = {
+                Column {
+                    if (target.sizeBytes > 0) {
+                        Text(
+                            stringResource(
+                                R.string.details_size,
+                                Formatter.formatFileSize(context, target.sizeBytes),
+                            ),
+                        )
+                    }
+                    target.mimeType?.let { mime ->
+                        Text(stringResource(R.string.details_type, mime))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDetails = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ImageAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    labelRes: Int,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(labelRes),
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+// ------------------------------------------------------------------ players
 
 private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
@@ -254,14 +722,27 @@ private fun formatTime(millis: Long): String {
     }
 }
 
+private fun speedLabel(speed: Float): String =
+    "${speed}×".replace(".0×", "×")
+
 @Composable
-private fun PlayerViewer(
+private fun VideoViewer(
     session: ViewerSession,
-    audioOnly: Boolean,
+    chromeVisible: Boolean,
+    locked: Boolean,
+    onLockedChange: (Boolean) -> Unit,
+    onToggleChrome: () -> Unit,
     onIndexChanged: (Int) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Opens on the thumbnail preview; playback starts only on play.
+    var started by remember(session) { mutableStateOf(false) }
+    var speedIndex by remember(session) { mutableIntStateOf(SPEEDS.indexOf(1f)) }
+    val pagerState = rememberPagerState(
+        initialPage = session.index,
+        pageCount = { session.items.size },
+    )
     val player = remember(session) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItems(
@@ -270,23 +751,12 @@ private fun PlayerViewer(
                 0L,
             )
             prepare()
-            playWhenReady = true
+            playWhenReady = false
         }
     }
     DisposableEffect(player) {
         onDispose { player.release() }
     }
-
-    var isPlaying by remember { mutableStateOf(true) }
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var speedIndex by remember { mutableIntStateOf(SPEEDS.indexOf(1f)) }
-    var controlsVisible by remember { mutableStateOf(true) }
-    var indicator by remember { mutableStateOf<String?>(null) }
-    var scrubbing by remember { mutableStateOf(false) }
-    var scrubPosition by remember { mutableLongStateOf(0L) }
-    var widthPx by remember { mutableIntStateOf(1) }
-
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(
@@ -299,10 +769,320 @@ private fun PlayerViewer(
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
+    LaunchedEffect(pagerState.currentPage) {
+        if (!started) onIndexChanged(pagerState.currentPage)
+    }
+
+    fun playPage(page: Int) {
+        if (player.currentMediaItemIndex != page) player.seekTo(page, 0L)
+        player.play()
+        started = true
+        onIndexChanged(page)
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (!started) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !locked,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(page) {
+                            detectTapGestures(onTap = { onToggleChrome() })
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VideoThumbnail(
+                        uri = session.items[page].uri,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
+                    )
+                    if (chromeVisible) {
+                        Box(
+                            modifier = Modifier
+                                .size(84.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IconButton(
+                                onClick = { playPage(page) },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(48.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (chromeVisible && session.items.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.85f),
+                                ),
+                            ),
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    (pagerState.currentPage - 1)
+                                        .coerceAtLeast(0),
+                                )
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { playPage(pagerState.currentPage) },
+                    ) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    (pagerState.currentPage + 1)
+                                        .coerceAtMost(session.items.lastIndex),
+                                )
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            PlayerChrome(
+                player = player,
+                chromeVisible = chromeVisible,
+                locked = locked,
+                speedIndex = speedIndex,
+                onSpeedIndexChange = { speedIndex = it },
+                onToggleChrome = onToggleChrome,
+                onMinimize = null,
+            )
+        }
+        LockButton(
+            locked = locked,
+            onToggle = { onLockedChange(!locked) },
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+        if (locked) {
+            // Swallow every touch except the lock button above.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures { } },
+            )
+            LockButton(
+                locked = true,
+                onToggle = { onLockedChange(false) },
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioViewer(
+    session: ViewerSession,
+    resume: Boolean,
+    chromeVisible: Boolean,
+    locked: Boolean,
+    onLockedChange: (Boolean) -> Unit,
+    onToggleChrome: () -> Unit,
+    onIndexChanged: (Int) -> Unit,
+    onMinimize: () -> Unit,
+) {
+    val context = LocalContext.current
+    LaunchedEffect(session) {
+        AudioPlayback.start(context, session, resume)
+    }
+    LaunchedEffect(AudioPlayback.currentIndex) {
+        onIndexChanged(AudioPlayback.currentIndex)
+    }
+    val player = AudioPlayback.player
+    val current = AudioPlayback.currentTarget
+        ?: session.items[session.index.coerceIn(0, session.items.lastIndex)]
+
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .size(220.dp)
+                    .clip(RoundedCornerShape(40.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFFF59E0B), Color(0xFFDB2777)),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.LibraryMusic,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(104.dp),
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = current.name,
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.weight(1.4f))
+        }
+        if (player != null) {
+            PlayerChrome(
+                player = player,
+                chromeVisible = chromeVisible,
+                locked = locked,
+                speedIndex = AudioPlayback.speedIndex,
+                onSpeedIndexChange = { AudioPlayback.speedIndex = it },
+                onToggleChrome = onToggleChrome,
+                onMinimize = onMinimize,
+            )
+        }
+        LockButton(
+            locked = locked,
+            onToggle = { onLockedChange(!locked) },
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+        if (locked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures { } },
+            )
+            LockButton(
+                locked = true,
+                onToggle = { onLockedChange(false) },
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LockButton(
+    locked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(top = 64.dp, end = 14.dp)
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        IconButton(onClick = onToggle, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                contentDescription = stringResource(
+                    if (locked) R.string.unlock else R.string.lock,
+                ),
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+private enum class DragMode { SEEK, VOLUME, BRIGHTNESS, MINIMIZE }
+
+/**
+ * Shared player gestures + bottom controls.
+ * Horizontal drag seeks the timeline, vertical drag on the right half is
+ * volume, on the left half brightness; audio also minimizes on a downward
+ * drag from the center. Double-tap sides ±10s, center play/pause, single
+ * tap toggles chrome, press-and-hold is 2x while held.
+ */
+@Composable
+private fun PlayerChrome(
+    player: ExoPlayer,
+    chromeVisible: Boolean,
+    locked: Boolean,
+    speedIndex: Int,
+    onSpeedIndexChange: (Int) -> Unit,
+    onToggleChrome: () -> Unit,
+    onMinimize: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
+    var position by remember(player) { mutableLongStateOf(0L) }
+    var duration by remember(player) { mutableLongStateOf(0L) }
+    var indicator by remember { mutableStateOf<String?>(null) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubPosition by remember { mutableLongStateOf(0L) }
+    var widthPx by remember { mutableIntStateOf(1) }
+    var heightPx by remember { mutableIntStateOf(1) }
+    var dragMode by remember { mutableStateOf<DragMode?>(null) }
+
     LaunchedEffect(player) {
         while (true) {
             isPlaying = player.isPlaying
-            if (!scrubbing) position = player.currentPosition
+            if (!scrubbing && dragMode != DragMode.SEEK) {
+                position = player.currentPosition
+            }
             duration = player.duration.coerceAtLeast(0L)
             delay(250)
         }
@@ -324,115 +1104,162 @@ private fun PlayerViewer(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) },
+            .onSizeChanged {
+                widthPx = it.width.coerceAtLeast(1)
+                heightPx = it.height.coerceAtLeast(1)
+            },
     ) {
-        if (audioOnly) {
-            val current =
-                session.items[player.currentMediaItemIndex.coerceIn(0, session.items.lastIndex)]
-            Column(
+        if (!locked) {
+            var startX by remember { mutableFloatStateOf(0f) }
+            var totalDx by remember { mutableFloatStateOf(0f) }
+            var totalDy by remember { mutableFloatStateOf(0f) }
+            var startPosition by remember { mutableLongStateOf(0L) }
+            var startVolume by remember { mutableFloatStateOf(0f) }
+            var startBrightness by remember { mutableFloatStateOf(0.5f) }
+            val audioManager = remember {
+                context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Spacer(Modifier.weight(1f))
-                Box(
-                    modifier = Modifier
-                        .size(220.dp)
-                        .clip(RoundedCornerShape(40.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFFF59E0B), Color(0xFFDB2777)),
-                            ),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.LibraryMusic,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(104.dp),
-                    )
-                }
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    text = current.name,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.weight(1.4f))
-            }
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = false
+                    .pointerInput(player, onMinimize) {
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                startX = offset.x
+                                totalDx = 0f
+                                totalDy = 0f
+                                dragMode = null
+                                startPosition = player.currentPosition
+                                val maxVolume = audioManager
+                                    ?.getStreamMaxVolume(
+                                        AudioManager.STREAM_MUSIC,
+                                    ) ?: 1
+                                startVolume = (audioManager?.getStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                ) ?: 0).toFloat() / maxVolume.coerceAtLeast(1)
+                                val windowBrightness = context.findActivity()
+                                    ?.window?.attributes?.screenBrightness
+                                    ?: -1f
+                                startBrightness =
+                                    if (windowBrightness in 0f..1f) {
+                                        windowBrightness
+                                    } else {
+                                        0.5f
+                                    }
+                            },
+                            onDragEnd = {
+                                if (dragMode == DragMode.MINIMIZE &&
+                                    totalDy > 140f
+                                ) {
+                                    onMinimize?.invoke()
+                                }
+                                dragMode = null
+                            },
+                            onDragCancel = { dragMode = null },
+                            onDrag = { change, dragAmount ->
+                                totalDx += dragAmount.x
+                                totalDy += dragAmount.y
+                                if (dragMode == null &&
+                                    maxOf(abs(totalDx), abs(totalDy)) > 24f
+                                ) {
+                                    dragMode = when {
+                                        abs(totalDx) > abs(totalDy) ->
+                                            DragMode.SEEK
+                                        onMinimize != null && totalDy > 0 &&
+                                            startX > widthPx / 3f &&
+                                            startX < widthPx * 2f / 3f ->
+                                            DragMode.MINIMIZE
+                                        startX > widthPx / 2f ->
+                                            DragMode.VOLUME
+                                        else -> DragMode.BRIGHTNESS
+                                    }
+                                }
+                                when (dragMode) {
+                                    DragMode.SEEK -> {
+                                        val total = player.duration
+                                            .coerceAtLeast(0L)
+                                        if (total > 0) {
+                                            val target = (startPosition +
+                                                (totalDx / widthPx * total)
+                                                    .toLong())
+                                                .coerceIn(0L, total)
+                                            player.seekTo(target)
+                                            position = target
+                                            indicator = formatTime(target) +
+                                                " / " + formatTime(total)
+                                        }
+                                    }
+                                    DragMode.VOLUME -> {
+                                        val fraction = (startVolume -
+                                            totalDy / heightPx)
+                                            .coerceIn(0f, 1f)
+                                        val maxVolume = audioManager
+                                            ?.getStreamMaxVolume(
+                                                AudioManager.STREAM_MUSIC,
+                                            ) ?: 1
+                                        audioManager?.setStreamVolume(
+                                            AudioManager.STREAM_MUSIC,
+                                            (fraction * maxVolume)
+                                                .roundToInt()
+                                                .coerceIn(0, maxVolume),
+                                            0,
+                                        )
+                                        indicator = "🔊 " +
+                                            "${(fraction * 100).roundToInt()}%"
+                                    }
+                                    DragMode.BRIGHTNESS -> {
+                                        val fraction = (startBrightness -
+                                            totalDy / heightPx)
+                                            .coerceIn(0.01f, 1f)
+                                        context.findActivity()?.window?.let {
+                                            val attrs = it.attributes
+                                            attrs.screenBrightness = fraction
+                                            it.attributes = attrs
+                                        }
+                                        indicator = "☀️ " +
+                                            "${(fraction * 100).roundToInt()}%"
+                                    }
+                                    else -> Unit
+                                }
+                                if (dragMode != null) change.consume()
+                            },
+                        )
                     }
-                },
-                modifier = Modifier.fillMaxSize(),
+                    .pointerInput(player) {
+                        detectTapGestures(
+                            onTap = { onToggleChrome() },
+                            onDoubleTap = { offset ->
+                                val rel = offset.x / widthPx
+                                when {
+                                    rel < 0.4f -> seekBy(-10_000)
+                                    rel > 0.6f -> seekBy(10_000)
+                                    else -> {
+                                        if (player.isPlaying) player.pause()
+                                        else player.play()
+                                    }
+                                }
+                            },
+                            onPress = {
+                                var holdApplied = false
+                                val holdJob = scope.launch {
+                                    delay(450)
+                                    if (dragMode == null) {
+                                        holdApplied = true
+                                        player.setPlaybackSpeed(2f)
+                                        indicator = "2×"
+                                    }
+                                }
+                                tryAwaitRelease()
+                                holdJob.cancel()
+                                if (holdApplied) {
+                                    player.setPlaybackSpeed(SPEEDS[speedIndex])
+                                    if (indicator == "2×") indicator = null
+                                }
+                            },
+                        )
+                    },
             )
         }
-
-        // Gesture layer: swipe = next/previous, double-tap sides = ±10s,
-        // double-tap center / single tap = play-pause / controls,
-        // press-and-hold = 2x while held.
-        var dragTotal by remember { mutableFloatStateOf(0f) }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(player) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragTotal = 0f },
-                        onHorizontalDrag = { change, dragAmount ->
-                            dragTotal += dragAmount
-                            change.consume()
-                        },
-                        onDragEnd = {
-                            if (abs(dragTotal) > 110f) {
-                                if (dragTotal < 0) {
-                                    if (player.hasNextMediaItem()) {
-                                        player.seekToNextMediaItem()
-                                    }
-                                } else if (player.hasPreviousMediaItem()) {
-                                    player.seekToPreviousMediaItem()
-                                }
-                            }
-                            dragTotal = 0f
-                        },
-                    )
-                }
-                .pointerInput(player) {
-                    detectTapGestures(
-                        onTap = { controlsVisible = !controlsVisible },
-                        onDoubleTap = { offset ->
-                            val rel = offset.x / widthPx
-                            when {
-                                rel < 0.4f -> seekBy(-10_000)
-                                rel > 0.6f -> seekBy(10_000)
-                                else -> {
-                                    if (player.isPlaying) player.pause()
-                                    else player.play()
-                                }
-                            }
-                        },
-                        onPress = {
-                            val holdJob = scope.launch {
-                                delay(450)
-                                player.setPlaybackSpeed(2f)
-                                indicator = "2×"
-                            }
-                            tryAwaitRelease()
-                            holdJob.cancel()
-                            player.setPlaybackSpeed(SPEEDS[speedIndex])
-                            if (indicator == "2×") indicator = null
-                        },
-                    )
-                },
-        )
 
         indicator?.let { text ->
             Box(
@@ -451,7 +1278,7 @@ private fun PlayerViewer(
             }
         }
 
-        if (controlsVisible) {
+        if (chromeVisible) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -509,14 +1336,14 @@ private fun PlayerViewer(
                 ) {
                     TextButton(
                         onClick = {
-                            speedIndex = (speedIndex + 1) % SPEEDS.size
-                            player.setPlaybackSpeed(SPEEDS[speedIndex])
-                            indicator = "${SPEEDS[speedIndex]}×"
-                                .replace(".0×", "×")
+                            val next = (speedIndex + 1) % SPEEDS.size
+                            onSpeedIndexChange(next)
+                            player.setPlaybackSpeed(SPEEDS[next])
+                            indicator = speedLabel(SPEEDS[next])
                         },
                     ) {
                         Text(
-                            text = "${SPEEDS[speedIndex]}×".replace(".0×", "×"),
+                            text = speedLabel(SPEEDS[speedIndex]),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                         )
@@ -581,6 +1408,8 @@ private fun PlayerViewer(
         }
     }
 }
+
+// ---------------------------------------------------------------- pdf / text
 
 @Composable
 private fun PdfViewer(target: ViewerTarget) {

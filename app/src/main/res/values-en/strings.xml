@@ -65,4 +65,14 @@
     <string name="about_github">Project page on GitHub</string>
     <string name="about_hosting">Dossieh is free and open-source software (GPL-3.0). Anyone may host and publish it on their own account, with one condition: the original developer, Ahmed Elassal, stays credited in the About page.</string>
     <string name="about_support">Support the developer on Ko-fi ☕</string>
+    <string name="action_share">Share</string>
+    <string name="action_open_with">Open with</string>
+    <string name="action_details">Details</string>
+    <string name="details_size">Size: %1$s</string>
+    <string name="details_type">Type: %1$s</string>
+    <string name="close">Close</string>
+    <string name="lock">Lock player</string>
+    <string name="unlock">Unlock player</string>
+    <string name="mini_close">Stop audio</string>
+    <string name="open_in_browse">This is a folder — open it from Browse</string>
 </resources>
