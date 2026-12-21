@@ -61,6 +61,6 @@
     <string name="browse_grant_access">Grant all-files access</string>
     <string name="about_title">About Dossieh</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_updates">Updates & downloads on GitHub</string>
+    <string name="about_updates">Updates &amp; downloads on GitHub</string>
     <string name="about_github">Project page on GitHub</string>
 </resources>
