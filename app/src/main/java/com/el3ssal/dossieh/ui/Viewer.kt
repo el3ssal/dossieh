@@ -16,6 +16,7 @@ import android.text.format.Formatter
 import android.util.LruCache
 import android.util.Size
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -535,6 +536,7 @@ fun ViewerScreen(
 
 // -------------------------------------------------------------------- image
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImagePager(
     session: ViewerSession,
@@ -573,6 +575,7 @@ private fun ImagePager(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImagePage(
     target: ViewerTarget,
