@@ -358,7 +358,7 @@ class FileOps(private val context: Context) {
             ".dossieh-${UUID.randomUUID()}.part",
         )
         var installed = false
-        return try {
+        try {
             val copied = copyInto(item, path, staging, onChunk)
             if (expected >= 0 && copied != expected) {
                 throw IOException(
@@ -871,7 +871,7 @@ class FileOps(private val context: Context) {
             MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
         ) ?: throw IOException("MediaStore refused the restore")
         var copied = 0L
-        return try {
+        try {
             val out = resolver.openOutputStream(uri)
                 ?: throw IOException("cannot open restored file for writing")
             out.use { stream ->
