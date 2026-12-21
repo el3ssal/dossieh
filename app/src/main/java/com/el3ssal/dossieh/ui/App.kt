@@ -15,8 +15,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,9 +34,15 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +66,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -68,6 +78,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
 import coil.compose.AsyncImage
 import com.el3ssal.dossieh.R
 import com.el3ssal.dossieh.data.Category
@@ -75,6 +102,7 @@ import com.el3ssal.dossieh.data.CategoryStats
 import com.el3ssal.dossieh.data.MediaItem
 import com.el3ssal.dossieh.data.MediaRepository
 import com.el3ssal.dossieh.data.Prefs
+import com.el3ssal.dossieh.data.SortField
 import com.el3ssal.dossieh.ui.theme.DossiehTheme
 import com.el3ssal.dossieh.ui.theme.DossiehThemeMode
 import java.text.DateFormat
@@ -113,7 +141,48 @@ fun DossiehApp() {
     BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
 
     DossiehTheme(mode = themeMode) {
-        Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            bottomBar = {
+                if (mediaGranted && screen !is Screen.SearchScreen) {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = screen is Screen.Home,
+                            onClick = { screen = Screen.Home },
+                            icon = { Icon(Icons.Filled.Home, contentDescription = null) },
+                            label = { Text(stringResource(R.string.nav_home)) },
+                        )
+                        NavigationBarItem(
+                            selected = screen is Screen.CategoryScreen &&
+                                (screen as Screen.CategoryScreen).category ==
+                                Category.RECENT,
+                            onClick = {
+                                screen = Screen.CategoryScreen(Category.RECENT)
+                            },
+                            icon = {
+                                Icon(Icons.Filled.History, contentDescription = null)
+                            },
+                            label = { Text(stringResource(R.string.cat_recent)) },
+                        )
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = { },
+                            enabled = false,
+                            icon = { Icon(Icons.Filled.Apps, contentDescription = null) },
+                            label = { Text(stringResource(R.string.cat_apps)) },
+                        )
+                        NavigationBarItem(
+                            selected = screen is Screen.SettingsScreen,
+                            onClick = { screen = Screen.SettingsScreen },
+                            icon = {
+                                Icon(Icons.Filled.Settings, contentDescription = null)
+                            },
+                            label = { Text(stringResource(R.string.settings)) },
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -127,6 +196,7 @@ fun DossiehApp() {
                     screen is Screen.CategoryScreen ->
                         CategoryList(
                             category = (screen as Screen.CategoryScreen).category,
+                            prefs = prefs,
                             onBack = { screen = Screen.Home },
                         )
                     screen is Screen.SearchScreen -> SearchList(
@@ -212,7 +282,20 @@ private fun PermissionScreen(asked: Boolean, onGrant: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(text = "🗂", style = MaterialTheme.typography.displayMedium)
+        Box(
+            modifier = Modifier
+                .size(88.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.FolderOpen,
+                contentDescription = null,
+                modifier = Modifier.size(44.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.perm_title),
@@ -250,20 +333,42 @@ private fun PermissionScreen(asked: Boolean, onGrant: () -> Unit) {
 
 private data class CategoryUi(
     val category: Category?,
-    val icon: String,
+    val icon: ImageVector,
+    val tint: Color,
     val iconBg: Color,
     val titleRes: Int,
 )
 
 private val CATEGORY_UI = listOf(
-    CategoryUi(Category.IMAGES, "🖼", Color(0xFFFCE7F3), R.string.cat_images),
-    CategoryUi(Category.VIDEOS, "🎬", Color(0xFFEDE9FE), R.string.cat_videos),
-    CategoryUi(Category.AUDIO, "🎵", Color(0xFFFEF3C7), R.string.cat_audio),
-    CategoryUi(Category.DOCUMENTS, "📄", Color(0xFFDBEAFE), R.string.cat_documents),
-    CategoryUi(Category.DOWNLOADS, "⬇", Color(0xFFDCFCE7), R.string.cat_downloads),
-    CategoryUi(Category.RECENT, "◷", Color(0xFFE0F2FE), R.string.cat_recent),
+    CategoryUi(
+        Category.IMAGES, Icons.Filled.Image,
+        Color(0xFFDB2777), Color(0xFFFCE7F3), R.string.cat_images,
+    ),
+    CategoryUi(
+        Category.VIDEOS, Icons.Filled.Movie,
+        Color(0xFF7C3AED), Color(0xFFEDE9FE), R.string.cat_videos,
+    ),
+    CategoryUi(
+        Category.AUDIO, Icons.Filled.LibraryMusic,
+        Color(0xFFD97706), Color(0xFFFEF3C7), R.string.cat_audio,
+    ),
+    CategoryUi(
+        Category.DOCUMENTS, Icons.Filled.Article,
+        Color(0xFF2563EB), Color(0xFFDBEAFE), R.string.cat_documents,
+    ),
+    CategoryUi(
+        Category.DOWNLOADS, Icons.Filled.Download,
+        Color(0xFF16A34A), Color(0xFFDCFCE7), R.string.cat_downloads,
+    ),
+    CategoryUi(
+        Category.RECENT, Icons.Filled.History,
+        Color(0xFF0284C7), Color(0xFFE0F2FE), R.string.cat_recent,
+    ),
     // Apps is batch 3; shown honestly as coming soon, never with fake numbers.
-    CategoryUi(null, "▦", Color(0xFFFFE4E6), R.string.cat_apps),
+    CategoryUi(
+        null, Icons.Filled.Apps,
+        Color(0xFFE11D48), Color(0xFFFFE4E6), R.string.cat_apps,
+    ),
 )
 
 @Composable
@@ -312,20 +417,42 @@ private fun HomeScreen(
                     .padding(top = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF0E7490), Color(0xFF155E75)),
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.FolderOpen,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(Modifier.size(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = stringResource(R.string.tagline),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = onSettings) {
-                    Text("⚙ ${stringResource(R.string.settings)}")
+                IconButton(onClick = onSettings) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = stringResource(R.string.settings),
+                    )
                 }
             }
         }
@@ -339,14 +466,20 @@ private fun HomeScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(10.dp))
                 Text(
-                    text = "🔍  ${stringResource(R.string.search_hint)}",
+                    text = stringResource(R.string.search_hint),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { StorageCard() }
+        item(span = { GridItemSpan(maxLineSpan) }) { StorageCard(stats) }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = stringResource(R.string.categories),
@@ -366,7 +499,7 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun StorageCard() {
+private fun StorageCard(stats: Map<Category, CategoryStats>) {
     val context = LocalContext.current
     val (total, free) = remember {
         val stat = StatFs(Environment.getDataDirectory().path)
@@ -380,7 +513,17 @@ private fun StorageCard() {
         shape = RoundedCornerShape(20.dp),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Storage,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(8.dp))
                 Text(
                     text = stringResource(R.string.storage),
                     style = MaterialTheme.typography.titleSmall,
@@ -397,22 +540,41 @@ private fun StorageCard() {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Box(
+            // Segmented bar: videos / images / audio / everything else.
+            val segments = listOf(
+                (stats[Category.VIDEOS]?.sizeBytes ?: 0L) to Color(0xFF8B5CF6),
+                (stats[Category.IMAGES]?.sizeBytes ?: 0L) to Color(0xFFEC4899),
+                (stats[Category.AUDIO]?.sizeBytes ?: 0L) to Color(0xFFF59E0B),
+            )
+            val known = segments.sumOf { it.first }
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(10.dp)
                     .clip(RoundedCornerShape(99.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(
-                            if (total > 0) used.toFloat() / total else 0f,
+                if (total > 0) {
+                    segments.forEach { (bytes, color) ->
+                        if (bytes > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(bytes.toFloat() / total)
+                                    .height(10.dp)
+                                    .background(color),
+                            )
+                        }
+                    }
+                    val other = (used - known).coerceAtLeast(0)
+                    if (other > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(other.toFloat() / total)
+                                .height(10.dp)
+                                .background(Color(0xFF3B82F6)),
                         )
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(MaterialTheme.colorScheme.primary),
-                )
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
             Text(
@@ -432,7 +594,13 @@ private fun StorageCard() {
 private fun CategoryCard(ui: CategoryUi, stats: CategoryStats?, onClick: () -> Unit) {
     val context = LocalContext.current
     Card(
-        modifier = Modifier.clickable(enabled = ui.category != null, onClick = onClick),
+        modifier = Modifier
+            .clickable(enabled = ui.category != null, onClick = onClick)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                RoundedCornerShape(20.dp),
+            ),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
@@ -446,7 +614,12 @@ private fun CategoryCard(ui: CategoryUi, stats: CategoryStats?, onClick: () -> U
                     .background(ui.iconBg),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = ui.icon, style = MaterialTheme.typography.titleLarge)
+                Icon(
+                    ui.icon,
+                    contentDescription = null,
+                    tint = ui.tint,
+                    modifier = Modifier.size(26.dp),
+                )
             }
             Spacer(Modifier.height(10.dp))
             Text(
@@ -471,25 +644,39 @@ private fun CategoryCard(ui: CategoryUi, stats: CategoryStats?, onClick: () -> U
 // ----------------------------------------------------------------- category
 
 @Composable
-private fun CategoryList(category: Category, onBack: () -> Unit) {
+private fun CategoryList(category: Category, prefs: Prefs, onBack: () -> Unit) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
     val items = remember(category) { mutableStateListOf<MediaItem>() }
     var loading by remember(category) { mutableStateOf(true) }
     var endReached by remember(category) { mutableStateOf(false) }
+    var sortField by remember { mutableStateOf(prefs.sortField) }
+    var sortAscending by remember { mutableStateOf(prefs.sortAscending) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val isGrid = category == Category.IMAGES || category == Category.VIDEOS
+    val ui = CATEGORY_UI.first { it.category == category }
 
     fun loadNext() {
-        if (loading && items.isNotEmpty()) return
-        if (endReached) return
+        if ((loading && items.isNotEmpty()) || endReached) return
         loading = true
         scope.launch {
-            val page = repository.page(category, offset = items.size, limit = PAGE_SIZE)
+            val page = repository.page(
+                category, offset = items.size, limit = PAGE_SIZE,
+                sort = sortField, ascending = sortAscending,
+            )
             if (page.size < PAGE_SIZE) endReached = true
             items.addAll(page)
             loading = false
         }
+    }
+
+    fun reload() {
+        items.clear()
+        endReached = false
+        loading = false
+        loadNext()
     }
 
     LaunchedEffect(category) { loadNext() }
@@ -498,7 +685,15 @@ private fun CategoryList(category: Category, onBack: () -> Unit) {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             last >= items.size - 30
         }.distinctUntilChanged().collect { nearEnd ->
-            if (nearEnd && items.isNotEmpty()) loadNext()
+            if (nearEnd && items.isNotEmpty() && !isGrid) loadNext()
+        }
+    }
+    LaunchedEffect(gridState, items.size) {
+        snapshotFlow {
+            val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            last >= items.size - 30
+        }.distinctUntilChanged().collect { nearEnd ->
+            if (nearEnd && items.isNotEmpty() && isGrid) loadNext()
         }
     }
 
@@ -509,23 +704,118 @@ private fun CategoryList(category: Category, onBack: () -> Unit) {
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onBack) {
-                Text("‹ ${stringResource(R.string.back)}")
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                )
             }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(ui.iconBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    ui.icon,
+                    contentDescription = null,
+                    tint = ui.tint,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(Modifier.size(10.dp))
             Text(
-                text = stringResource(
-                    CATEGORY_UI.first { it.category == category }.titleRes,
-                ),
+                text = stringResource(ui.titleRes),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
         }
+        // Sort: field + direction, persisted (Ahmed's customization).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val fields = listOf(
+                SortField.DATE to R.string.sort_date,
+                SortField.NAME to R.string.sort_name,
+                SortField.SIZE to R.string.sort_size,
+                SortField.TYPE to R.string.sort_type,
+            )
+            fields.forEach { (field, label) ->
+                val selected = sortField == field
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .clickable {
+                            if (selected) {
+                                sortAscending = !sortAscending
+                                prefs.sortAscending = sortAscending
+                            } else {
+                                sortField = field
+                                prefs.sortField = field
+                                sortAscending = field == SortField.NAME ||
+                                    field == SortField.TYPE
+                                prefs.sortAscending = sortAscending
+                            }
+                            reload()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(label) + if (selected) {
+                            if (sortAscending) " ↑" else " ↓"
+                        } else {
+                            ""
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else null,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(8.dp))
         if (items.isEmpty() && !loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = stringResource(R.string.empty_category),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        } else if (isGrid) {
+            // Images/videos side by side, name UNDER the thumbnail.
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                state = gridState,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(items, key = { it.uri.toString() }) { item ->
+                    MediaTile(item)
+                }
+                if (loading) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
             }
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -550,6 +840,56 @@ private fun CategoryList(category: Category, onBack: () -> Unit) {
 }
 
 @Composable
+private fun MediaTile(item: MediaItem) {
+    val context = LocalContext.current
+    Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            AsyncImage(
+                model = item.uri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (item.mimeType?.startsWith("video/") == true) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Movie,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(5.dp))
+        Text(
+            text = item.name,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = Formatter.formatFileSize(context, item.sizeBytes),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun MediaRow(item: MediaItem) {
     val context = LocalContext.current
     val isVisual = item.mimeType?.startsWith("image/") == true ||
@@ -567,25 +907,30 @@ private fun MediaRow(item: MediaItem) {
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(13.dp))
+                    .clip(RoundedCornerShape(15.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
         } else {
+            val (icon, tint, bg) = when {
+                item.mimeType?.startsWith("audio/") == true -> Triple(
+                    Icons.Filled.MusicNote, Color(0xFFD97706), Color(0xFFFEF3C7),
+                )
+                item.mimeType == "application/pdf" -> Triple(
+                    Icons.Filled.PictureAsPdf, Color(0xFFDC2626), Color(0xFFFEE2E2),
+                )
+                else -> Triple(
+                    Icons.AutoMirrored.Filled.InsertDriveFile,
+                    Color(0xFF2563EB), Color(0xFFDBEAFE),
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(bg),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = when {
-                        item.mimeType?.startsWith("audio/") == true -> "🎵"
-                        item.mimeType == "application/pdf" -> "📕"
-                        else -> "📄"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Icon(icon, contentDescription = null, tint = tint)
             }
         }
         Spacer(Modifier.size(12.dp))
@@ -602,7 +947,7 @@ private fun MediaRow(item: MediaItem) {
                 ""
             }
             Text(
-                text = "${Formatter.formatFileSize(context, item.sizeBytes)}" +
+                text = Formatter.formatFileSize(context, item.sizeBytes) +
                     if (date.isNotEmpty()) " · $date" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -806,8 +1151,11 @@ private fun SearchList(onBack: () -> Unit) {
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onBack) {
-                Text("‹ ${stringResource(R.string.back)}")
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                )
             }
             OutlinedTextField(
                 value = query,

@@ -38,6 +38,16 @@ class Prefs(context: Context) {
         return CategoryStats(count, size)
     }
 
+    var sortField: SortField
+        get() = runCatching {
+            SortField.valueOf(prefs.getString(KEY_SORT_FIELD, null) ?: "DATE")
+        }.getOrDefault(SortField.DATE)
+        set(value) = prefs.edit().putString(KEY_SORT_FIELD, value.name).apply()
+
+    var sortAscending: Boolean
+        get() = prefs.getBoolean(KEY_SORT_ASC, false)
+        set(value) = prefs.edit().putBoolean(KEY_SORT_ASC, value).apply()
+
     fun cacheStats(category: Category, stats: CategoryStats) {
         prefs.edit()
             .putString("stats_${category.name}", "${stats.count}:${stats.sizeBytes}")
@@ -47,5 +57,7 @@ class Prefs(context: Context) {
     private companion object {
         const val KEY_LANGUAGE = "language"
         const val KEY_THEME = "theme"
+        const val KEY_SORT_FIELD = "sort_field"
+        const val KEY_SORT_ASC = "sort_asc"
     }
 }

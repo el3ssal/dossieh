@@ -13,6 +13,16 @@ import kotlinx.coroutines.withContext
 /** The fast categories. Apps arrives in batch 3, so it is not a query yet. */
 enum class Category { IMAGES, VIDEOS, AUDIO, DOCUMENTS, DOWNLOADS, RECENT }
 
+/** User-chosen ordering for every list/grid (Ahmed, 21 Dec 2026). */
+enum class SortField { DATE, NAME, SIZE, TYPE }
+
+private fun SortField.column(): String = when (this) {
+    SortField.DATE -> MediaStore.MediaColumns.DATE_MODIFIED
+    SortField.NAME -> MediaStore.MediaColumns.DISPLAY_NAME
+    SortField.SIZE -> MediaStore.MediaColumns.SIZE
+    SortField.TYPE -> MediaStore.MediaColumns.MIME_TYPE
+}
+
 data class MediaItem(
     val id: Long,
     val name: String,
@@ -134,7 +144,13 @@ class MediaRepository(private val resolver: ContentResolver) {
     }
 
     /** One page of items, newest first. */
-    suspend fun page(category: Category, offset: Int, limit: Int): List<MediaItem> =
+    suspend fun page(
+        category: Category,
+        offset: Int,
+        limit: Int,
+        sort: SortField = SortField.DATE,
+        ascending: Boolean = false,
+    ): List<MediaItem> =
         withContext(Dispatchers.IO) {
             val projection = arrayOf(
                 MediaStore.MediaColumns._ID,
@@ -175,7 +191,13 @@ class MediaRepository(private val resolver: ContentResolver) {
      * runs inside MediaStore's database, never by walking folders. Results
      * are paginated and newest first.
      */
-    suspend fun search(text: String, offset: Int, limit: Int): List<MediaItem> =
+    suspend fun search(
+        text: String,
+        offset: Int,
+        limit: Int,
+        sort: SortField = SortField.DATE,
+        ascending: Boolean = false,
+    ): List<MediaItem> =
         withContext(Dispatchers.IO) {
             val needle = text.trim()
             if (needle.isEmpty()) return@withContext emptyList()
@@ -202,11 +224,15 @@ class MediaRepository(private val resolver: ContentResolver) {
                         )
                         putStringArray(
                             ContentResolver.QUERY_ARG_SORT_COLUMNS,
-                            arrayOf(MediaStore.MediaColumns.DATE_MODIFIED),
+                            arrayOf(sort.column()),
                         )
                         putInt(
                             ContentResolver.QUERY_ARG_SORT_DIRECTION,
-                            ContentResolver.QUERY_SORT_DIRECTION_DESCENDING,
+                            if (ascending) {
+                                ContentResolver.QUERY_SORT_DIRECTION_ASCENDING
+                            } else {
+                                ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+                            },
                         )
                         putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
                         putInt(ContentResolver.QUERY_ARG_OFFSET, offset)
@@ -216,7 +242,7 @@ class MediaRepository(private val resolver: ContentResolver) {
                     @Suppress("DEPRECATION")
                     resolver.query(
                         uri, projection, selection, args,
-                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC" +
+                        "${sort.column()} ${if (ascending) "ASC" else "DESC"}" +
                             " LIMIT $limit OFFSET $offset",
                     )
                 }
