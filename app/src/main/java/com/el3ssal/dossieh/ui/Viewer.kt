@@ -824,14 +824,16 @@ private fun ImagePage(
     }
 }
 
-/** Bottom share / open-with bar for PDF, text and other files. */
 @Composable
-private fun FileActionsBar(
+private fun ImageActions(
     target: ViewerTarget,
-    fallbackMime: String,
+    slideshow: Boolean,
+    onSlideshow: () -> Unit,
+    onRotate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var showDetails by remember(target.uri) { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -893,6 +895,35 @@ private fun FileActionsBar(
                 }
             },
         )
+    }
+}
+
+/** Bottom share / open-with bar for PDF, text and other files. */
+@Composable
+private fun FileActionsBar(
+    target: ViewerTarget,
+    fallbackMime: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                ),
+            )
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ImageAction(Icons.Filled.Share, R.string.action_share) {
+            shareTarget(context, target, fallbackMime)
+        }
+        ImageAction(Icons.Filled.OpenInNew, R.string.action_open_with) {
+            openWithTarget(context, target, fallbackMime)
+        }
     }
 }
 
