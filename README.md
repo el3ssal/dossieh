@@ -16,12 +16,18 @@ instantly with no full rescan.
 
 ## الحالة / Status
 
-قيد البناء على دفعات صغيرة. القطعة الحالية: هيكل المشروع وCI يبني APK تجريبي.
-الشاشة الرئيسية والخانات الحقيقية في القطعة التالية. لا إصدار بعد.
+قيد البناء على دفعات صغيرة. اللي شغال دلوقتي: شاشة رئيسية بشريط تخزين
+وخانات حقيقية (صور/فيديو/صوت/مستندات/تنزيلات/أخيرة) من فهرس MediaStore
+بصفحات، شرح صلاحيات، ثيمات فاتح/داكن/AMOLED، عربي/إنجليزي حسب النظام
+افتراضيًا. خانة التطبيقات والتصفح بالمسار والعمليات في الدفعات الجاية.
+لا إصدار بعد.
 
-Under construction in small batches. Current piece: project scaffold and CI
-building a debug APK. The home screen with real categories is next. No
-release yet.
+Under construction in small batches. Working now: home screen with a real
+storage bar and real categories (Images/Videos/Audio/Documents/Downloads/
+Recent) from the MediaStore index with pagination, a permission explanation,
+light/dark/AMOLED themes, Arabic/English following the system by default.
+The Apps category, path browsing and file operations come in later batches.
+No release yet.
 
 - Kotlin + Jetpack Compose, Android 6.0+ (minSdk 23), phone + tablet
 - Arabic (default, RTL) + English; light / dark / AMOLED themes
