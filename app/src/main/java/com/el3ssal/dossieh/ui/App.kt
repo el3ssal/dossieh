@@ -1152,6 +1152,12 @@ private fun SettingsList(
             ) {
                 Text(stringResource(R.string.about_updates))
             }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = stringResource(R.string.about_hosting),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = {

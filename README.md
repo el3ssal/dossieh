@@ -53,3 +53,15 @@ uploads it as the `dossieh-debug-apk` artifact on every run.
 ## الترخيص / License
 
 GPL-3.0 — see [LICENSE](LICENSE).
+
+## Host it yourself
+
+Dossieh is free and open-source software under GPL-3.0. Anyone may host
+and publish it on their own account (for example their own Google Play
+developer account), with one condition: the original developer,
+**Ahmed Elassal**, stays credited in the app's About page.
+
+## Support
+
+If Dossieh helps you, you can support its development through the
+Sponsor button on this repository.
