@@ -64,4 +64,5 @@
     <string name="about_updates">Updates &amp; downloads on GitHub</string>
     <string name="about_github">Project page on GitHub</string>
     <string name="about_hosting">Dossieh is free and open-source software (GPL-3.0). Anyone may host and publish it on their own account, with one condition: the original developer, Ahmed Elassal, stays credited in the About page.</string>
+    <string name="about_support">Support the developer on Ko-fi ☕</string>
 </resources>

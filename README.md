@@ -64,4 +64,4 @@ developer account), with one condition: the original developer,
 ## Support
 
 If Dossieh helps you, you can support its development through the
-Sponsor button on this repository.
+[Ko-fi](https://ko-fi.com/el3ssal) or the Sponsor button on this repository.

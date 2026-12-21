@@ -1152,6 +1152,22 @@ private fun SettingsList(
             ) {
                 Text(stringResource(R.string.about_updates))
             }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://ko-fi.com/el3ssal"),
+                            ),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.about_support))
+            }
             Spacer(Modifier.height(14.dp))
             Text(
                 text = stringResource(R.string.about_hosting),
