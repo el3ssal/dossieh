@@ -38,7 +38,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -298,7 +297,8 @@ private fun HomeScreen(
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
+        // Two category cards per row on phones (prototype), more on tablets.
+        columns = GridCells.Adaptive(minSize = 150.dp),
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -397,13 +397,23 @@ private fun StorageCard() {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { if (total > 0) used.toFloat() / total else 0f },
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(10.dp)
-                    .clip(RoundedCornerShape(99.dp)),
-            )
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(
+                            if (total > 0) used.toFloat() / total else 0f,
+                        )
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = stringResource(
