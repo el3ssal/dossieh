@@ -61,4 +61,8 @@
     <string name="viewer_error">مش قادر أفتح الملف ده جوه دوسيه</string>
     <string name="install_permission_needed">فعّل «تثبيت تطبيقات غير معروفة» لدوسيه عشان تثبّت APK</string>
     <string name="browse_grant_access">تفعيل صلاحية كل الملفات</string>
+    <string name="about_title">عن دوسيه</string>
+    <string name="about_version">الإصدار %1$s</string>
+    <string name="about_updates">التحديثات والتحميل من GitHub</string>
+    <string name="about_github">صفحة المشروع على GitHub</string>
 </resources>

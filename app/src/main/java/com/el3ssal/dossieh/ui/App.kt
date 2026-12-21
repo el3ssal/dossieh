@@ -1120,6 +1120,54 @@ private fun SettingsList(
                     }
                 }
             }
+            SettingsHeader(stringResource(R.string.about_title))
+            Text(
+                text = stringResource(
+                    R.string.about_version,
+                    remember {
+                        runCatching {
+                            context.packageManager
+                                .getPackageInfo(context.packageName, 0).versionName
+                        }.getOrNull() ?: ""
+                    },
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(
+                                    "https://github.com/el3ssal/dossieh/releases/latest",
+                                ),
+                            ),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.about_updates))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://github.com/el3ssal/dossieh"),
+                            ),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.about_github))
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
