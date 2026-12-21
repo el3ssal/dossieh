@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,7 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -91,6 +92,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -102,9 +104,11 @@ import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.activity.compose.BackHandler
 import coil.compose.AsyncImage
 import com.el3ssal.dossieh.R
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -180,21 +184,28 @@ private fun Context.findActivity(): Activity? {
  * IO so grids stay smooth.
  */
 private object VideoThumbCache {
-    private val cache = LruCache<String, Bitmap>(240)
+    // Bounded by bytes (~32MB), not entry count: 240 full frames could
+    // otherwise hold hundreds of MB on low-RAM phones.
+    private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount
+    }
 
-    fun get(uri: Uri): Bitmap? = synchronized(cache) { cache.get(uri.toString()) }
-    fun put(uri: Uri, bitmap: Bitmap) {
-        synchronized(cache) { cache.put(uri.toString(), bitmap) }
+    private fun key(uri: Uri, targetSize: Int) = "$uri@$targetSize"
+    fun get(uri: Uri, targetSize: Int): Bitmap? =
+        synchronized(cache) { cache.get(key(uri, targetSize)) }
+    fun put(uri: Uri, targetSize: Int, bitmap: Bitmap) {
+        synchronized(cache) { cache.put(key(uri, targetSize), bitmap) }
     }
 }
 
-private fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? {
-    VideoThumbCache.get(uri)?.let { return it }
+private fun loadVideoThumbnail(context: Context, uri: Uri, targetSize: Int): Bitmap? {
+    VideoThumbCache.get(uri, targetSize)?.let { return it }
     val bitmap = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             uri.scheme == "content"
         ) {
-            context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
+            context.contentResolver.loadThumbnail(uri, Size(targetSize, targetSize), null)
         } else {
             null
         }
@@ -209,12 +220,12 @@ private fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? {
             val frame = retriever.getFrameAtTime(
                 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
             ) ?: retriever.frameAtTime
-            frame?.let { scaleDown(it, 512) }
+            frame?.let { scaleDown(it, targetSize) }
         } finally {
             runCatching { retriever.release() }
         }
     }.getOrNull()
-    if (bitmap != null) VideoThumbCache.put(uri, bitmap)
+    if (bitmap != null) VideoThumbCache.put(uri, targetSize, bitmap)
     return bitmap
 }
 
@@ -235,13 +246,17 @@ fun VideoThumbnail(
     uri: Uri,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    // Grid/row thumbs are small on screen; only the preview asks for more.
+    targetSize: Int = 256,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf(VideoThumbCache.get(uri)) }
-    LaunchedEffect(uri) {
+    var bitmap by remember(uri, targetSize) {
+        mutableStateOf(VideoThumbCache.get(uri, targetSize))
+    }
+    LaunchedEffect(uri, targetSize) {
         if (bitmap == null) {
             bitmap = withContext(Dispatchers.IO) {
-                loadVideoThumbnail(context.applicationContext, uri)
+                loadVideoThumbnail(context.applicationContext, uri, targetSize)
             }
         }
     }
@@ -359,6 +374,7 @@ fun AudioMiniPlayer(onOpen: (ViewerSession) -> Unit) {
     val target = AudioPlayback.currentTarget ?: return
     if (!AudioPlayback.isActive) return
     var swipeX by remember { mutableFloatStateOf(0f) }
+    val closeThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
@@ -367,7 +383,7 @@ fun AudioMiniPlayer(onOpen: (ViewerSession) -> Unit) {
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragEnd = {
-                        if (kotlin.math.abs(swipeX) > 160f) AudioPlayback.stop()
+                        if (abs(swipeX) > closeThresholdPx) AudioPlayback.stop()
                         swipeX = 0f
                     },
                     onDragCancel = { swipeX = 0f },
@@ -453,6 +469,8 @@ fun ViewerScreen(
     var locked by remember(session) { mutableStateOf(false) }
     val current = session.items[currentIndex.coerceIn(0, session.items.lastIndex)]
     val showChrome = chromeVisible && !locked
+    // While locked, system back does nothing; only the unlock button works.
+    BackHandler(enabled = locked) { }
 
     Box(
         modifier = Modifier
@@ -735,9 +753,9 @@ private fun formatTime(millis: Long): String {
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
     return if (hours > 0) {
-        "%d:%02d:%02d".format(hours, minutes, seconds)
+        "%d:%02d:%02d".format(Locale.US, hours, minutes, seconds)
     } else {
-        "%02d:%02d".format(minutes, seconds)
+        "%02d:%02d".format(Locale.US, minutes, seconds)
     }
 }
 
@@ -818,6 +836,7 @@ private fun VideoViewer(
                         uri = session.items[page].uri,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit,
+                        targetSize = 720,
                     )
                     if (chromeVisible) {
                         Box(
@@ -937,6 +956,10 @@ private fun VideoViewer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(Unit) {
+                        // Consume taps AND drags so nothing underneath moves.
+                        detectDragGestures { change, _ -> change.consume() }
+                    }
                     .pointerInput(Unit) { detectTapGestures { } },
             )
             LockButton(
@@ -1027,6 +1050,10 @@ private fun AudioViewer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(Unit) {
+                        // Consume taps AND drags so nothing underneath moves.
+                        detectDragGestures { change, _ -> change.consume() }
+                    }
                     .pointerInput(Unit) { detectTapGestures { } },
             )
             LockButton(
@@ -1095,6 +1122,20 @@ private fun PlayerChrome(
     var widthPx by remember { mutableIntStateOf(1) }
     var heightPx by remember { mutableIntStateOf(1) }
     var dragMode by remember { mutableStateOf<DragMode?>(null) }
+    var seekPreview by remember { mutableLongStateOf(-1L) }
+
+    // Restore the window brightness we may have changed, on leaving.
+    DisposableEffect(Unit) {
+        val window = context.findActivity()?.window
+        val original = window?.attributes?.screenBrightness ?: -1f
+        onDispose {
+            window?.let {
+                val attrs = it.attributes
+                attrs.screenBrightness = original
+                it.attributes = attrs
+            }
+        }
+    }
 
     LaunchedEffect(player) {
         while (true) {
@@ -1167,14 +1208,24 @@ private fun PlayerChrome(
                                     }
                             },
                             onDragEnd = {
+                                if (dragMode == DragMode.SEEK &&
+                                    seekPreview >= 0
+                                ) {
+                                    player.seekTo(seekPreview)
+                                    position = seekPreview
+                                }
                                 if (dragMode == DragMode.MINIMIZE &&
                                     totalDy > 140f
                                 ) {
                                     onMinimize?.invoke()
                                 }
+                                seekPreview = -1L
                                 dragMode = null
                             },
-                            onDragCancel = { dragMode = null },
+                            onDragCancel = {
+                                seekPreview = -1L
+                                dragMode = null
+                            },
                             onDrag = { change, dragAmount ->
                                 totalDx += dragAmount.x
                                 totalDy += dragAmount.y
@@ -1202,7 +1253,9 @@ private fun PlayerChrome(
                                                 (totalDx / widthPx * total)
                                                     .toLong())
                                                 .coerceIn(0L, total)
-                                            player.seekTo(target)
+                                            // Preview only; the real seek
+                                            // happens on release.
+                                            seekPreview = target
                                             position = target
                                             indicator = formatTime(target) +
                                                 " / " + formatTime(total)
@@ -1430,72 +1483,139 @@ private fun PlayerChrome(
 
 // ---------------------------------------------------------------- pdf / text
 
+/**
+ * Lazy PDF: pages render on demand as they scroll into view, into a small
+ * byte-bounded cache. A 500-page PDF no longer renders (or holds) every
+ * page up front.
+ */
+private class PdfDocument(
+    private val descriptor: ParcelFileDescriptor,
+    val renderer: PdfRenderer,
+) {
+    val pageSizes: List<Pair<Int, Int>> = synchronized(renderer) {
+        (0 until renderer.pageCount).map { index ->
+            renderer.openPage(index).use { it.width to it.height }
+        }
+    }
+    private val cache = object : LruCache<Int, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int =
+            value.allocationByteCount
+    }
+
+    fun render(index: Int): Bitmap? {
+        synchronized(cache) { cache.get(index)?.let { return it } }
+        val bitmap = synchronized(renderer) {
+            runCatching {
+                renderer.openPage(index).use { page ->
+                    val width = 1080
+                    val height =
+                        (width.toFloat() * page.height / page.width).toInt()
+                            .coerceAtLeast(1)
+                    Bitmap.createBitmap(
+                        width, height, Bitmap.Config.ARGB_8888,
+                    ).also { bmp ->
+                        bmp.eraseColor(android.graphics.Color.WHITE)
+                        page.render(
+                            bmp, null, null,
+                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
+                        )
+                    }
+                }
+            }.getOrNull()
+        }
+        if (bitmap != null) synchronized(cache) { cache.put(index, bitmap) }
+        return bitmap
+    }
+
+    fun close() {
+        synchronized(renderer) { runCatching { renderer.close() } }
+        runCatching { descriptor.close() }
+    }
+}
+
 @Composable
 private fun PdfViewer(target: ViewerTarget) {
     val context = LocalContext.current
-    var pages by remember { mutableStateOf<List<Bitmap>?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var document by remember(target.uri) { mutableStateOf<PdfDocument?>(null) }
+    var failed by remember(target.uri) { mutableStateOf(false) }
     LaunchedEffect(target.uri) {
-        pages = withContext(Dispatchers.IO) {
+        document = withContext(Dispatchers.IO) {
             runCatching {
-                val descriptor: ParcelFileDescriptor =
-                    context.contentResolver.openFileDescriptor(target.uri, "r")
-                        ?: error("no descriptor")
-                descriptor.use { fd ->
-                    PdfRenderer(fd).use { renderer ->
-                        (0 until renderer.pageCount).map { index ->
-                            renderer.openPage(index).use { page ->
-                                val width = 1080
-                                val height = (width.toFloat() * page.height / page.width).toInt()
-                                val bitmap = Bitmap.createBitmap(
-                                    width, height, Bitmap.Config.ARGB_8888,
-                                )
-                                bitmap.eraseColor(android.graphics.Color.WHITE)
-                                page.render(
-                                    bitmap, null, null,
-                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
-                                )
-                                bitmap
-                            }
-                        }
-                    }
-                }
+                val descriptor = context.contentResolver
+                    .openFileDescriptor(target.uri, "r")
+                    ?: error("no descriptor")
+                PdfDocument(descriptor, PdfRenderer(descriptor))
             }.getOrElse {
                 failed = true
-                emptyList()
+                null
             }
         }
     }
+    val openDocument = document
+    DisposableEffect(openDocument) {
+        onDispose { openDocument?.close() }
+    }
+    val doc = document
     when {
         failed -> ViewerError()
-        pages == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color.White)
-        }
+        doc == null -> Box(
+            Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
+        ) { CircularProgressIndicator(color = Color.White) }
         else -> LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(top = 64.dp),
         ) {
-            itemsIndexed(pages.orEmpty()) { index, bitmap ->
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                )
+            items(doc.pageSizes.size, key = { it }) { index ->
+                PdfPage(doc, index)
                 Text(
                     text = stringResource(
-                        R.string.viewer_page, index + 1, pages?.size ?: 0,
+                        R.string.viewer_page, index + 1, doc.pageSizes.size,
                     ),
                     color = Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PdfPage(document: PdfDocument, index: Int) {
+    var bitmap by remember(document, index) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(document, index) {
+        bitmap = withContext(Dispatchers.IO) { document.render(index) }
+    }
+    val (pageWidth, pageHeight) = document.pageSizes[index]
+    val ratio = if (pageHeight > 0) {
+        pageWidth.toFloat() / pageHeight
+    } else {
+        0.707f
+    }
+    val current = bitmap
+    if (current != null) {
+        Image(
+            bitmap = current.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(8.dp)),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .aspectRatio(ratio)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(color = Color.White)
         }
     }
 }

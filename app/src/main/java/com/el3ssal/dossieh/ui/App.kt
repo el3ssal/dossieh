@@ -67,7 +67,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -85,6 +87,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -124,6 +129,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private sealed interface Screen {
@@ -142,20 +148,49 @@ fun DossiehApp() {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    // Screen survives rotation/process death via saveable keys.
+    var screenKey by rememberSaveable { mutableStateOf("home") }
+    var screenCategory by rememberSaveable { mutableStateOf(Category.RECENT.name) }
+    val screen: Screen = when (screenKey) {
+        "category" -> Screen.CategoryScreen(
+            runCatching { Category.valueOf(screenCategory) }
+                .getOrDefault(Category.RECENT),
+        )
+        "settings" -> Screen.SettingsScreen
+        "search" -> Screen.SearchScreen
+        "browse" -> Screen.BrowseScreen
+        "about" -> Screen.AboutScreen
+        else -> Screen.Home
+    }
+    fun setScreen(next: Screen) {
+        when (next) {
+            is Screen.CategoryScreen -> {
+                screenCategory = next.category.name
+                screenKey = "category"
+            }
+            Screen.SettingsScreen -> screenKey = "settings"
+            Screen.SearchScreen -> screenKey = "search"
+            Screen.BrowseScreen -> screenKey = "browse"
+            Screen.AboutScreen -> screenKey = "about"
+            Screen.Home -> screenKey = "home"
+        }
+    }
     var viewer by remember { mutableStateOf<ViewerSession?>(null) }
     var viewerAudioResume by remember { mutableStateOf(true) }
-    var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
+    var access by remember { mutableStateOf(mediaAccess(context)) }
+    val mediaGranted = access.anyGranted
     var permissionAsked by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
+    ) {
         permissionAsked = true
-        mediaGranted = result.values.any { it } || hasMediaPermission(context)
+        access = mediaAccess(context)
     }
+    // Returning from Android settings (permission or all-files) re-checks.
+    OnResumeEffect { access = mediaAccess(context) }
 
-    BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
+    BackHandler(enabled = screen != Screen.Home) { setScreen(Screen.Home) }
 
     DossiehTheme(mode = themeMode) {
         viewer?.let { session ->
@@ -181,7 +216,7 @@ fun DossiehApp() {
                     NavigationBar {
                         NavigationBarItem(
                             selected = screen is Screen.Home,
-                            onClick = { screen = Screen.Home },
+                            onClick = { setScreen(Screen.Home) },
                             icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                             label = { Text(stringResource(R.string.nav_home)) },
                         )
@@ -190,7 +225,7 @@ fun DossiehApp() {
                                 (screen as Screen.CategoryScreen).category ==
                                 Category.RECENT,
                             onClick = {
-                                screen = Screen.CategoryScreen(Category.RECENT)
+                                setScreen(Screen.CategoryScreen(Category.RECENT))
                             },
                             icon = {
                                 Icon(Icons.Filled.History, contentDescription = null)
@@ -199,7 +234,7 @@ fun DossiehApp() {
                         )
                         NavigationBarItem(
                             selected = screen is Screen.BrowseScreen,
-                            onClick = { screen = Screen.BrowseScreen },
+                            onClick = { setScreen(Screen.BrowseScreen) },
                             icon = {
                                 Icon(Icons.Filled.Folder, contentDescription = null)
                             },
@@ -207,7 +242,7 @@ fun DossiehApp() {
                         )
                         NavigationBarItem(
                             selected = screen is Screen.SettingsScreen,
-                            onClick = { screen = Screen.SettingsScreen },
+                            onClick = { setScreen(Screen.SettingsScreen) },
                             icon = {
                                 Icon(Icons.Filled.Settings, contentDescription = null)
                             },
@@ -232,16 +267,22 @@ fun DossiehApp() {
                         CategoryList(
                             category = (screen as Screen.CategoryScreen).category,
                             prefs = prefs,
-                            onBack = { screen = Screen.Home },
+                            accessGranted = access.grantedFor(
+                                (screen as Screen.CategoryScreen).category,
+                            ),
+                            onRequestAccess = {
+                                permissionLauncher.launch(mediaPermissions())
+                            },
+                            onBack = { setScreen(Screen.Home) },
                             onOpen = { viewerAudioResume = true; viewer = it },
                         )
                     screen is Screen.SearchScreen -> SearchList(
-                        onBack = { screen = Screen.Home },
+                        onBack = { setScreen(Screen.Home) },
                         onOpen = { viewerAudioResume = true; viewer = it },
                     )
                     screen is Screen.BrowseScreen -> BrowseList(
                         prefs = prefs,
-                        onBack = { screen = Screen.Home },
+                        onBack = { setScreen(Screen.Home) },
                         onOpen = { viewerAudioResume = true; viewer = it },
                     )
                     screen is Screen.SettingsScreen -> SettingsList(
@@ -251,17 +292,17 @@ fun DossiehApp() {
                             themeMode = it
                             prefs.themeMode = it
                         },
-                        onBack = { screen = Screen.Home },
-                        onAbout = { screen = Screen.AboutScreen },
+                        onBack = { setScreen(Screen.Home) },
+                        onAbout = { setScreen(Screen.AboutScreen) },
                     )
                     screen is Screen.AboutScreen -> AboutScreen(
-                        onBack = { screen = Screen.SettingsScreen },
+                        onBack = { setScreen(Screen.SettingsScreen) },
                     )
                     else -> HomeScreen(
                         prefs = prefs,
-                        onCategory = { screen = Screen.CategoryScreen(it) },
-                        onSettings = { screen = Screen.SettingsScreen },
-                        onSearch = { screen = Screen.SearchScreen },
+                        onCategory = { setScreen(Screen.CategoryScreen(it)) },
+                        onSettings = { setScreen(Screen.SettingsScreen) },
+                        onSearch = { setScreen(Screen.SearchScreen) },
                     )
                 }
             }
@@ -282,11 +323,57 @@ private fun mediaPermissions(): Array<String> =
         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-private fun hasMediaPermission(context: Context): Boolean =
-    mediaPermissions().any {
-        ContextCompat.checkSelfPermission(context, it) ==
-            PackageManager.PERMISSION_GRANTED
+/** Per-type media access: granting images must not pretend video works. */
+private data class MediaAccess(
+    val images: Boolean,
+    val videos: Boolean,
+    val audio: Boolean,
+) {
+    val anyGranted: Boolean get() = images || videos || audio
+    fun grantedFor(category: Category): Boolean = when (category) {
+        Category.IMAGES -> images
+        Category.VIDEOS -> videos
+        Category.AUDIO -> audio
+        // Documents/Downloads/Recent read the shared Files index; any media
+        // grant (or all-files) gives partial-but-honest results.
+        else -> anyGranted || hasAllFilesAccess()
     }
+}
+
+private fun mediaAccess(context: Context): MediaAccess {
+    fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        MediaAccess(
+            images = granted(Manifest.permission.READ_MEDIA_IMAGES),
+            videos = granted(Manifest.permission.READ_MEDIA_VIDEO),
+            audio = granted(Manifest.permission.READ_MEDIA_AUDIO),
+        )
+    } else {
+        val all = granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        MediaAccess(all, all, all)
+    }
+}
+
+/** Runs [block] on every ON_RESUME (returning from system settings). */
+@Composable
+private fun OnResumeEffect(block: () -> Unit) {
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        if (owner == null) {
+            block()
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) block()
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
+    }
+}
 
 private fun hasAllFilesAccess(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
@@ -596,11 +683,13 @@ private fun StorageCard(stats: Map<Category, CategoryStats>) {
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (total > 0) {
+                    // Proportional weights: fillMaxWidth(fraction) inside a
+                    // Row is relative to remaining width, not the whole bar.
                     segments.forEach { (bytes, color) ->
                         if (bytes > 0) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(bytes.toFloat() / total)
+                                    .weight(bytes.toFloat())
                                     .height(10.dp)
                                     .background(color),
                             )
@@ -610,10 +699,13 @@ private fun StorageCard(stats: Map<Category, CategoryStats>) {
                     if (other > 0) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(other.toFloat() / total)
+                                .weight(other.toFloat())
                                 .height(10.dp)
                                 .background(Color(0xFF3B82F6)),
                         )
+                    }
+                    if (free > 0) {
+                        Spacer(Modifier.weight(free.toFloat()))
                     }
                 }
             }
@@ -688,6 +780,8 @@ private fun CategoryCard(ui: CategoryUi, stats: CategoryStats?, onClick: () -> U
 private fun CategoryList(
     category: Category,
     prefs: Prefs,
+    accessGranted: Boolean,
+    onRequestAccess: () -> Unit,
     onBack: () -> Unit,
     onOpen: (ViewerSession) -> Unit,
 ) {
@@ -704,28 +798,42 @@ private fun CategoryList(
     val isGrid = category == Category.IMAGES || category == Category.VIDEOS
     val ui = CATEGORY_UI.first { it.category == category }
 
+    // Generation guard: a page fetched for an old sort/category must never
+    // append after a reload, and duplicates never reach Lazy keys.
+    var generation by remember(category) { mutableStateOf(0) }
+    var loadJob by remember(category) { mutableStateOf<Job?>(null) }
+
     fun loadNext() {
-        if ((loading && items.isNotEmpty()) || endReached) return
+        if (!accessGranted || endReached || loadJob?.isActive == true) return
+        val gen = generation
+        val offset = items.size
+        val sort = sortField
+        val ascending = sortAscending
         loading = true
-        scope.launch {
+        loadJob = scope.launch {
             val page = repository.page(
-                category, offset = items.size, limit = PAGE_SIZE,
-                sort = sortField, ascending = sortAscending,
+                category, offset = offset, limit = PAGE_SIZE,
+                sort = sort, ascending = ascending,
             )
+            if (gen != generation) return@launch
             if (page.size < PAGE_SIZE) endReached = true
-            items.addAll(page)
+            val seen = items.mapTo(HashSet()) { it.uri.toString() }
+            items.addAll(page.filter { seen.add(it.uri.toString()) })
             loading = false
         }
     }
 
     fun reload() {
+        generation++
+        loadJob?.cancel()
+        loadJob = null
         items.clear()
         endReached = false
         loading = false
         loadNext()
     }
 
-    LaunchedEffect(category) { loadNext() }
+    LaunchedEffect(category, accessGranted) { if (accessGranted) loadNext() }
     LaunchedEffect(listState, items.size) {
         snapshotFlow {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -830,7 +938,24 @@ private fun CategoryList(
             }
         }
         Spacer(Modifier.size(8.dp))
-        if (items.isEmpty() && !loading) {
+        if (!accessGranted) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.perm_category_missing),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onRequestAccess) {
+                    Text(stringResource(R.string.perm_grant))
+                }
+            }
+        } else if (items.isEmpty() && !loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = stringResource(R.string.empty_category),
@@ -1147,7 +1272,7 @@ private fun SettingsList(
     var allFiles by remember { mutableStateOf(hasAllFilesAccess()) }
 
     // Re-check all-files access when returning from Android settings.
-    LaunchedEffect(Unit) { allFiles = hasAllFilesAccess() }
+    OnResumeEffect { allFiles = hasAllFilesAccess() }
 
     LazyColumn(
         modifier = Modifier
@@ -1374,7 +1499,7 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val results = remember { mutableStateListOf<MediaItem>() }
     var loading by remember { mutableStateOf(false) }
     var endReached by remember { mutableStateOf(false) }
@@ -1384,7 +1509,11 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
+    var generation by remember { mutableStateOf(0) }
+
     LaunchedEffect(query) {
+        // New query invalidates any in-flight pagination page.
+        val gen = ++generation
         results.clear()
         endReached = false
         if (query.isBlank()) {
@@ -1394,7 +1523,9 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
         loading = true
         delay(120)
         val page = repository.search(query, offset = 0, limit = PAGE_SIZE)
-        results.addAll(page)
+        if (gen != generation) return@LaunchedEffect
+        val seen = HashSet<String>()
+        results.addAll(page.filter { seen.add(it.uri.toString()) })
         endReached = page.size < PAGE_SIZE
         loading = false
     }
@@ -1406,12 +1537,17 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
         }.distinctUntilChanged().collect { nearEnd ->
             if (nearEnd && results.isNotEmpty() && !loading && !endReached) {
                 loading = true
+                val gen = generation
+                val offset = results.size
+                val text = query
                 scope.launch {
                     val page = repository.search(
-                        query, offset = results.size, limit = PAGE_SIZE,
+                        text, offset = offset, limit = PAGE_SIZE,
                     )
+                    if (gen != generation) return@launch
                     if (page.size < PAGE_SIZE) endReached = true
-                    results.addAll(page)
+                    val seen = results.mapTo(HashSet()) { it.uri.toString() }
+                    results.addAll(page.filter { seen.add(it.uri.toString()) })
                     loading = false
                 }
             }
@@ -1649,8 +1785,18 @@ private fun BrowseList(
 ) {
     val context = LocalContext.current
     val roots = remember { BrowseRepository.roots(context) }
-    var root by remember { mutableStateOf(roots.firstOrNull()) }
-    var currentDir by remember { mutableStateOf(root?.dir) }
+    // Folder path survives rotation/process death.
+    var currentDirPath by rememberSaveable {
+        mutableStateOf(roots.firstOrNull()?.dir?.absolutePath)
+    }
+    val currentDir: File? = currentDirPath?.let { File(it) }
+        ?.takeIf { it.isDirectory } ?: roots.firstOrNull()?.dir
+    val root = roots.filter { candidate ->
+        currentDir?.absolutePath?.startsWith(candidate.dir.absolutePath) == true
+    }.maxByOrNull { it.dir.absolutePath.length } ?: roots.firstOrNull()
+    fun setCurrentDir(dir: File?) {
+        currentDirPath = dir?.absolutePath
+    }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var sortField by remember { mutableStateOf(prefs.sortField) }
@@ -1669,7 +1815,7 @@ private fun BrowseList(
         if (dir != null && rootDir != null &&
             dir.absolutePath != rootDir.absolutePath
         ) {
-            currentDir = dir.parentFile ?: rootDir
+            setCurrentDir(dir.parentFile ?: rootDir)
         } else {
             onBack()
         }
@@ -1715,10 +1861,7 @@ private fun BrowseList(
                                 MaterialTheme.colorScheme.surfaceVariant
                             },
                         )
-                        .clickable {
-                            root = candidate
-                            currentDir = candidate.dir
-                        }
+                        .clickable { setCurrentDir(candidate.dir) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -1781,7 +1924,7 @@ private fun BrowseList(
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
-                    modifier = Modifier.clickable { currentDir = dir },
+                    modifier = Modifier.clickable { setCurrentDir(dir) },
                 )
             }
         }
@@ -1836,7 +1979,7 @@ private fun BrowseList(
                 items(entries, key = { it.file.absolutePath }) { entry ->
                     BrowseRow(entry) {
                         if (entry.isDirectory) {
-                            currentDir = entry.file
+                            setCurrentDir(entry.file)
                         } else {
                             val mime = MimeTypeMap.getSingleton()
                                 .getMimeTypeFromExtension(
