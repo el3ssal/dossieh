@@ -259,7 +259,7 @@ class FileOps(private val context: Context) {
         val scanPaths = mutableListOf<String>()
         fun emit(index: Int, name: String) =
             onProgress(OpProgress(kind, name, index, resolved.size, doneBytes, totalBytes))
-        try {
+        return try {
             resolved.forEachIndexed { index, (item, path) ->
                 currentCoroutineContext().ensureActive()
                 emit(index, item.name)
@@ -358,7 +358,7 @@ class FileOps(private val context: Context) {
             ".dossieh-${UUID.randomUUID()}.part",
         )
         var installed = false
-        try {
+        return try {
             val copied = copyInto(item, path, staging, onChunk)
             if (expected >= 0 && copied != expected) {
                 throw IOException(
@@ -598,7 +598,7 @@ class FileOps(private val context: Context) {
                 doneBytes, totalBytes,
             ),
         )
-        try {
+        return try {
             resolved.forEachIndexed { index, (item, path) ->
                 currentCoroutineContext().ensureActive()
                 emit(index, item.name)
@@ -751,7 +751,7 @@ class FileOps(private val context: Context) {
                 OpKind.RESTORE, name, index, entries.size, doneBytes, totalBytes,
             ),
         )
-        try {
+        return try {
             entries.forEachIndexed { index, entry ->
                 currentCoroutineContext().ensureActive()
                 emit(index, entry.name)
@@ -871,7 +871,7 @@ class FileOps(private val context: Context) {
             MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
         ) ?: throw IOException("MediaStore refused the restore")
         var copied = 0L
-        try {
+        return try {
             val out = resolver.openOutputStream(uri)
                 ?: throw IOException("cannot open restored file for writing")
             out.use { stream ->
