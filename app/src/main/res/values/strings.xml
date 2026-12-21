@@ -51,4 +51,10 @@
     <string name="sort_type">النوع</string>
     <string name="sort_asc">تصاعدي ↑</string>
     <string name="sort_desc">تنازلي ↓</string>
+    <string name="nav_browse">التصفح</string>
+    <string name="browse_internal">الذاكرة الداخلية</string>
+    <string name="browse_items">%1$d عنصر</string>
+    <string name="browse_empty">الفولدر ده فاضي</string>
+    <string name="browse_no_access">مش قادر أقرأ الفولدر ده. فعّل صلاحية «كل الملفات» من الإعدادات.</string>
+    <string name="open_failed">مفيش برنامج على الجهاز يفتح الملف ده</string>
 </resources>

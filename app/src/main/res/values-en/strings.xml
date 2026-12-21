@@ -49,4 +49,10 @@
     <string name="sort_type">Type</string>
     <string name="sort_asc">Ascending ↑</string>
     <string name="sort_desc">Descending ↓</string>
+    <string name="nav_browse">Browse</string>
+    <string name="browse_internal">Internal storage</string>
+    <string name="browse_items">%1$d items</string>
+    <string name="browse_empty">This folder is empty</string>
+    <string name="browse_no_access">Cannot read this folder. Enable the “all files” permission in Settings.</string>
+    <string name="open_failed">No app on this device can open this file</string>
 </resources>
