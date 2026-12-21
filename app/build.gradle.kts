@@ -13,7 +13,7 @@ android {
         // Android 6.0+: old-device support is a core Dossieh feature.
         minSdk = 23
         targetSdk = 35
-        versionCode = 1
+        versionCode = 2
         versionName = "0.1.0"
 
         vectorDrawables {
@@ -21,7 +21,26 @@ android {
         }
     }
 
+    // Stable signing from CI secrets so every build installs over the last.
+    // Without the env vars (local dev), falls back to the debug key.
+    signingConfigs {
+        create("stable") {
+            val keystorePath = System.getenv("DOSSIEH_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("DOSSIEH_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DOSSIEH_KEY_ALIAS")
+                keyPassword = System.getenv("DOSSIEH_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (!System.getenv("DOSSIEH_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
