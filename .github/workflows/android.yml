@@ -34,7 +34,15 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Decode debug keystore
+        run: base64 -d signing/debug.keystore.b64 > "$RUNNER_TEMP/debug.keystore"
+
       - name: Build debug APK
+        env:
+          DOSSIEH_KEYSTORE_PATH: ${{ runner.temp }}/debug.keystore
+          DOSSIEH_KEYSTORE_PASSWORD: android
+          DOSSIEH_KEY_ALIAS: androiddebugkey
+          DOSSIEH_KEY_PASSWORD: android
         run: gradle :app:assembleDebug --stacktrace
 
       - name: Upload debug APK
