@@ -78,4 +78,10 @@
     <string name="perm_category_missing">Permission for this file type is off, so this category cannot show anything. Allow it to see your files here.</string>
     <string name="action_rotate">Rotate</string>
     <string name="rotate_screen">Rotate screen</string>
+    <string name="action_set_as">Set as</string>
+    <string name="action_slideshow">Slideshow</string>
+    <string name="action_shuffle">Shuffle</string>
+    <string name="repeat_off">Repeat off</string>
+    <string name="repeat_all">Repeat all</string>
+    <string name="repeat_one">Repeat one</string>
 </resources>

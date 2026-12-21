@@ -22,6 +22,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -59,6 +60,11 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -170,6 +176,70 @@ internal fun shareableUri(context: Context, uri: Uri): Uri =
     } else {
         uri
     }
+
+/** Share any viewer file through the system chooser, with uri grants. */
+private fun shareTarget(context: Context, target: ViewerTarget, fallbackMime: String) {
+    runCatching {
+        val uri = shareableUri(context, target.uri)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = target.mimeType ?: fallbackMime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(target.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, target.name).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+    }.onFailure {
+        Toast.makeText(
+            context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
+        ).show()
+    }
+}
+
+/** Open any viewer file in another app, with uri grants. */
+private fun openWithTarget(context: Context, target: ViewerTarget, fallbackMime: String) {
+    runCatching {
+        val uri = shareableUri(context, target.uri)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, target.mimeType ?: fallbackMime)
+            clipData = ClipData.newRawUri(target.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, target.name).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+    }.onFailure {
+        Toast.makeText(
+            context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
+        ).show()
+    }
+}
+
+/** "Set as" (wallpaper / contact photo) for an image. */
+private fun setAsTarget(context: Context, target: ViewerTarget) {
+    runCatching {
+        val uri = shareableUri(context, target.uri)
+        val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+            setDataAndType(uri, target.mimeType ?: "image/*")
+            putExtra("mimeType", target.mimeType ?: "image/*")
+            clipData = ClipData.newRawUri(target.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(
+            intent, context.getString(R.string.action_set_as),
+        ).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+    }.onFailure {
+        Toast.makeText(
+            context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
+        ).show()
+    }
+}
 
 private fun Context.findActivity(): Activity? {
     var ctx: Context? = this
@@ -300,6 +370,12 @@ object AudioPlayback {
     var isPlaying by mutableStateOf(false)
         private set
     var speedIndex by mutableIntStateOf(SPEEDS.indexOf(1f))
+    // Shuffle/repeat live here so the mini-player and next/previous
+    // respect them too; they survive stop() for the next session.
+    var shuffleEnabled by mutableStateOf(false)
+        private set
+    var repeatMode by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+        private set
 
     var player: ExoPlayer? by mutableStateOf(null)
         private set
@@ -313,6 +389,8 @@ object AudioPlayback {
         val samePlaylist = session?.items?.map { it.uri } ==
             newSession.items.map { it.uri }
         if (existing != null && samePlaylist) {
+            existing.shuffleModeEnabled = shuffleEnabled
+            existing.repeatMode = repeatMode
             session = newSession
             if (newSession.index != currentIndex) {
                 existing.seekTo(newSession.index, 0L)
@@ -340,6 +418,8 @@ object AudioPlayback {
             newSession.index,
             0L,
         )
+        created.shuffleModeEnabled = shuffleEnabled
+        created.repeatMode = repeatMode
         created.setPlaybackSpeed(SPEEDS[speedIndex])
         created.prepare()
         created.playWhenReady = resume
@@ -347,6 +427,21 @@ object AudioPlayback {
         session = newSession
         currentIndex = newSession.index
         isPlaying = resume
+    }
+
+    fun toggleShuffle() {
+        shuffleEnabled = !shuffleEnabled
+        player?.shuffleModeEnabled = shuffleEnabled
+    }
+
+    /** Cycles repeat: off -> all -> one -> off. */
+    fun cycleRepeat() {
+        repeatMode = when (repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        player?.repeatMode = repeatMode
     }
 
     fun toggle() {
@@ -487,6 +582,7 @@ fun ViewerScreen(
                 session = session,
                 chromeVisible = showChrome,
                 onToggleChrome = { chromeVisible = !chromeVisible },
+                onChromeVisibleChange = { chromeVisible = it },
                 onIndexChanged = { currentIndex = it },
             )
             ViewerKind.VIDEO -> VideoViewer(
@@ -510,6 +606,20 @@ fun ViewerScreen(
             ViewerKind.PDF -> PdfViewer(first)
             ViewerKind.TEXT -> TextViewer(first)
             ViewerKind.OTHER -> ViewerError()
+        }
+        // Share / open-with for document-like viewers too.
+        if (kind == ViewerKind.PDF || kind == ViewerKind.TEXT ||
+            kind == ViewerKind.OTHER
+        ) {
+            FileActionsBar(
+                target = current,
+                fallbackMime = when (kind) {
+                    ViewerKind.PDF -> "application/pdf"
+                    ViewerKind.TEXT -> "text/plain"
+                    else -> "*/*"
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
         // Top bar sits below the status bar, over a readable gradient.
         // Images/players toggle it with a tap; PDF/text always show it.
@@ -565,6 +675,7 @@ private fun ImagePager(
     session: ViewerSession,
     chromeVisible: Boolean,
     onToggleChrome: () -> Unit,
+    onChromeVisibleChange: (Boolean) -> Unit,
     onIndexChanged: (Int) -> Unit,
 ) {
     val pagerState = rememberPagerState(
@@ -583,6 +694,16 @@ private fun ImagePager(
     LaunchedEffect(pagerState.settledPage) {
         if (pagerState.settledPage != rotationPage) rotation = 0
     }
+    // Slideshow: auto-advance every 3s, looping; a tap stops it.
+    var slideshow by remember(session) { mutableStateOf(false) }
+    LaunchedEffect(slideshow) {
+        if (!slideshow || session.items.size < 2) return@LaunchedEffect
+        while (true) {
+            delay(3_000)
+            val next = (pagerState.currentPage + 1) % session.items.size
+            pagerState.animateScrollToPage(next)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         HorizontalPager(
             state = pagerState,
@@ -592,14 +713,45 @@ private fun ImagePager(
             ImagePage(
                 target = session.items[page],
                 rotation = if (page == rotationPage) rotation else 0,
-                onToggleChrome = onToggleChrome,
+                onToggleChrome = {
+                    if (slideshow) {
+                        slideshow = false
+                        onChromeVisibleChange(true)
+                    } else {
+                        onToggleChrome()
+                    }
+                },
             ) { isZoomed ->
                 if (page == pagerState.currentPage) zoomed = isZoomed
+            }
+        }
+        if (slideshow) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 64.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "▶ " + stringResource(R.string.action_slideshow),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
         }
         if (chromeVisible) {
             ImageActions(
                 target = session.items[pagerState.currentPage],
+                slideshow = slideshow,
+                onSlideshow = {
+                    if (session.items.size > 1) {
+                        slideshow = true
+                        onChromeVisibleChange(false)
+                    }
+                },
                 onRotate = {
                     val base =
                         if (rotationPage == pagerState.currentPage) rotation
@@ -672,14 +824,14 @@ private fun ImagePage(
     }
 }
 
+/** Bottom share / open-with bar for PDF, text and other files. */
 @Composable
-private fun ImageActions(
+private fun FileActionsBar(
     target: ViewerTarget,
-    onRotate: () -> Unit,
+    fallbackMime: String,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var showDetails by remember(target.uri) { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -689,44 +841,25 @@ private fun ImageActions(
                 ),
             )
             .navigationBarsPadding()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ImageAction(Icons.Filled.Share, R.string.action_share) {
-            runCatching {
-                val uri = shareableUri(context, target.uri)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = target.mimeType ?: "image/*"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri(target.name, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(intent, target.name))
-            }.onFailure {
-                Toast.makeText(
-                    context, context.getString(R.string.open_failed),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
+            shareTarget(context, target, "image/*")
+        }
+        ImageAction(Icons.Filled.Wallpaper, R.string.action_set_as) {
+            setAsTarget(context, target)
         }
         ImageAction(Icons.Filled.OpenInNew, R.string.action_open_with) {
-            runCatching {
-                val uri = shareableUri(context, target.uri)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, target.mimeType ?: "image/*")
-                    clipData = ClipData.newRawUri(target.name, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val chooser = Intent.createChooser(intent, target.name).apply {
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(chooser)
-            }.onFailure {
-                Toast.makeText(
-                    context, context.getString(R.string.open_failed),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
+            openWithTarget(context, target, "image/*")
+        }
+        ImageAction(
+            Icons.Filled.Slideshow,
+            R.string.action_slideshow,
+            active = slideshow,
+        ) {
+            onSlideshow()
         }
         ImageAction(Icons.Filled.RotateRight, R.string.action_rotate) {
             onRotate()
@@ -767,20 +900,22 @@ private fun ImageActions(
 private fun ImageAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     labelRes: Int,
+    active: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val tint = if (active) Color(0xFF38BDF8) else Color.White
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White)
+        Icon(icon, contentDescription = null, tint = tint)
         Spacer(Modifier.height(4.dp))
         Text(
             text = stringResource(labelRes),
-            color = Color.White,
+            color = tint,
             style = MaterialTheme.typography.labelMedium,
         )
     }
@@ -819,6 +954,7 @@ private fun VideoViewer(
     val scope = rememberCoroutineScope()
     // Opens on the thumbnail preview; playback starts only on play.
     var started by remember(session) { mutableStateOf(false) }
+    var currentPage by remember(session) { mutableIntStateOf(session.index) }
     var speedIndex by remember(session) { mutableIntStateOf(SPEEDS.indexOf(1f)) }
     val pagerState = rememberPagerState(
         initialPage = session.index,
@@ -844,6 +980,7 @@ private fun VideoViewer(
                 mediaItem: ExoMediaItem?,
                 reason: Int,
             ) {
+                currentPage = player.currentMediaItemIndex
                 onIndexChanged(player.currentMediaItemIndex)
             }
         }
@@ -851,7 +988,10 @@ private fun VideoViewer(
         onDispose { player.removeListener(listener) }
     }
     LaunchedEffect(pagerState.currentPage) {
-        if (!started) onIndexChanged(pagerState.currentPage)
+        if (!started) {
+            currentPage = pagerState.currentPage
+            onIndexChanged(pagerState.currentPage)
+        }
     }
     // Rotate button forces landscape/portrait; leaving the viewer always
     // restores the system default (unspecified) orientation.
@@ -876,6 +1016,7 @@ private fun VideoViewer(
         if (player.currentMediaItemIndex != page) player.seekTo(page, 0L)
         player.play()
         started = true
+        currentPage = page
         onIndexChanged(page)
     }
 
@@ -940,6 +1081,42 @@ private fun VideoViewer(
                         .padding(horizontal = 18.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    IconButton(
+                        onClick = {
+                            shareTarget(
+                                context,
+                                session.items[pagerState.currentPage],
+                                "video/*",
+                            )
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = stringResource(
+                                R.string.action_share,
+                            ),
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            openWithTarget(
+                                context,
+                                session.items[pagerState.currentPage],
+                                "video/*",
+                            )
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = stringResource(
+                                R.string.action_open_with,
+                            ),
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     IconButton(
                         onClick = {
@@ -1017,6 +1194,33 @@ private fun VideoViewer(
                 onToggleChrome = onToggleChrome,
                 onMinimize = null,
                 onRotateScreen = { toggleOrientation() },
+                extraActions = {
+                    val target = session.items[
+                        currentPage.coerceIn(0, session.items.lastIndex)
+                    ]
+                    IconButton(onClick = {
+                        shareTarget(context, target, "video/*")
+                    }) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = stringResource(
+                                R.string.action_share,
+                            ),
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = {
+                        openWithTarget(context, target, "video/*")
+                    }) {
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = stringResource(
+                                R.string.action_open_with,
+                            ),
+                            tint = Color.White,
+                        )
+                    }
+                },
             )
         }
         LockButton(
@@ -1117,6 +1321,72 @@ private fun AudioViewer(
                 onToggleChrome = onToggleChrome,
                 onMinimize = onMinimize,
                 onRotateScreen = null,
+                extraActions = {
+                    val accent = Color(0xFF38BDF8)
+                    val inactive = Color.White.copy(alpha = 0.55f)
+                    IconButton(onClick = { AudioPlayback.toggleShuffle() }) {
+                        Icon(
+                            Icons.Filled.Shuffle,
+                            contentDescription = stringResource(
+                                R.string.action_shuffle,
+                            ),
+                            tint = if (AudioPlayback.shuffleEnabled) {
+                                accent
+                            } else {
+                                inactive
+                            },
+                        )
+                    }
+                    IconButton(onClick = { AudioPlayback.cycleRepeat() }) {
+                        Icon(
+                            if (AudioPlayback.repeatMode ==
+                                Player.REPEAT_MODE_ONE
+                            ) {
+                                Icons.Filled.RepeatOne
+                            } else {
+                                Icons.Filled.Repeat
+                            },
+                            contentDescription = stringResource(
+                                when (AudioPlayback.repeatMode) {
+                                    Player.REPEAT_MODE_ALL ->
+                                        R.string.repeat_all
+                                    Player.REPEAT_MODE_ONE ->
+                                        R.string.repeat_one
+                                    else -> R.string.repeat_off
+                                },
+                            ),
+                            tint = if (AudioPlayback.repeatMode ==
+                                Player.REPEAT_MODE_OFF
+                            ) {
+                                inactive
+                            } else {
+                                accent
+                            },
+                        )
+                    }
+                    IconButton(onClick = {
+                        shareTarget(context, current, "audio/*")
+                    }) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = stringResource(
+                                R.string.action_share,
+                            ),
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = {
+                        openWithTarget(context, current, "audio/*")
+                    }) {
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = stringResource(
+                                R.string.action_open_with,
+                            ),
+                            tint = Color.White,
+                        )
+                    }
+                },
             )
         }
         LockButton(
@@ -1189,6 +1459,7 @@ private fun PlayerChrome(
     onToggleChrome: () -> Unit,
     onMinimize: (() -> Unit)?,
     onRotateScreen: (() -> Unit)?,
+    extraActions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1442,6 +1713,15 @@ private fun PlayerChrome(
                     .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
+                if (extraActions != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        extraActions()
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = formatTime(if (scrubbing) scrubPosition else position),
@@ -1658,7 +1938,7 @@ private fun PdfViewer(target: ViewerTarget) {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(top = 64.dp),
+                .padding(top = 64.dp, bottom = 96.dp),
         ) {
             items(doc.pageSizes.size, key = { it }) { index ->
                 PdfPage(doc, index)
@@ -1745,7 +2025,7 @@ private fun TextViewer(target: ViewerTarget) {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(top = 64.dp)
+                .padding(top = 64.dp, bottom = 96.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
         )
