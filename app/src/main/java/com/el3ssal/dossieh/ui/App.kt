@@ -985,8 +985,11 @@ private fun SettingsList(
                     .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onBack) {
-                    Text("‹ ${stringResource(R.string.back)}")
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.back),
+                    )
                 }
                 Text(
                     text = stringResource(R.string.settings),
@@ -997,67 +1000,94 @@ private fun SettingsList(
         }
         item {
             SettingsHeader(stringResource(R.string.settings_theme))
-            OptionRow(
-                label = stringResource(R.string.theme_system),
-                selected = themeMode == null,
-            ) { onThemeChange(null) }
-            OptionRow(
-                label = stringResource(R.string.theme_light),
-                selected = themeMode == DossiehThemeMode.LIGHT,
-            ) { onThemeChange(DossiehThemeMode.LIGHT) }
-            OptionRow(
-                label = stringResource(R.string.theme_dark),
-                selected = themeMode == DossiehThemeMode.DARK,
-            ) { onThemeChange(DossiehThemeMode.DARK) }
-            OptionRow(
-                label = stringResource(R.string.theme_amoled),
-                selected = themeMode == DossiehThemeMode.AMOLED,
-            ) { onThemeChange(DossiehThemeMode.AMOLED) }
+            SegmentedControl(
+                options = listOf(
+                    stringResource(R.string.theme_system),
+                    stringResource(R.string.theme_light),
+                    stringResource(R.string.theme_dark),
+                    stringResource(R.string.theme_amoled),
+                ),
+                selectedIndex = when (themeMode) {
+                    null -> 0
+                    DossiehThemeMode.LIGHT -> 1
+                    DossiehThemeMode.DARK -> 2
+                    DossiehThemeMode.AMOLED -> 3
+                },
+                onSelect = { index ->
+                    onThemeChange(
+                        when (index) {
+                            1 -> DossiehThemeMode.LIGHT
+                            2 -> DossiehThemeMode.DARK
+                            3 -> DossiehThemeMode.AMOLED
+                            else -> null
+                        },
+                    )
+                },
+            )
         }
         item {
             SettingsHeader(stringResource(R.string.settings_language))
-            OptionRow(
-                label = stringResource(R.string.language_system),
-                selected = language == null,
-            ) {
-                language = null
-                prefs.language = null
-                (context as? Activity)?.recreate()
-            }
-            OptionRow(
-                label = stringResource(R.string.language_arabic),
-                selected = language == "ar",
-            ) {
-                language = "ar"
-                prefs.language = "ar"
-                (context as? Activity)?.recreate()
-            }
-            OptionRow(
-                label = stringResource(R.string.language_english),
-                selected = language == "en",
-            ) {
-                language = "en"
-                prefs.language = "en"
-                (context as? Activity)?.recreate()
-            }
+            SegmentedControl(
+                options = listOf(
+                    stringResource(R.string.language_system),
+                    stringResource(R.string.language_arabic),
+                    stringResource(R.string.language_english),
+                ),
+                selectedIndex = when (language) {
+                    "ar" -> 1
+                    "en" -> 2
+                    else -> 0
+                },
+                onSelect = { index ->
+                    val chosen = when (index) {
+                        1 -> "ar"
+                        2 -> "en"
+                        else -> null
+                    }
+                    language = chosen
+                    prefs.language = chosen
+                    (context as? Activity)?.recreate()
+                },
+            )
         }
         item {
-            SettingsHeader(stringResource(R.string.perm_all_files_title))
-            Text(
-                text = stringResource(R.string.perm_all_files_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 12.dp),
-            )
-            if (allFiles) {
-                Text(
-                    text = stringResource(R.string.perm_all_files_on),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else {
-                Button(onClick = { openAllFilesSettings(context) }) {
-                    Text(stringResource(R.string.perm_all_files_grant))
+            Spacer(Modifier.height(20.dp))
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                    RoundedCornerShape(20.dp),
+                ),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.perm_all_files_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.perm_all_files_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    if (allFiles) {
+                        Text(
+                            text = stringResource(R.string.perm_all_files_on),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        Button(onClick = { openAllFilesSettings(context) }) {
+                            Text(stringResource(R.string.perm_all_files_grant))
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -1065,6 +1095,52 @@ private fun SettingsList(
     }
 }
 
+@Composable
+private fun SegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.surface
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else null,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
 @Composable
 private fun SettingsHeader(text: String) {
     Text(
