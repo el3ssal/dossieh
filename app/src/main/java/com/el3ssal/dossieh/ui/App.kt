@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
@@ -257,7 +259,14 @@ fun DossiehApp() {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter,
             ) {
+              Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 1100.dp)
+                    .fillMaxWidth(),
+              ) {
                 when {
                     !mediaGranted -> PermissionScreen(
                         asked = permissionAsked,
@@ -305,6 +314,7 @@ fun DossiehApp() {
                         onSearch = { setScreen(Screen.SearchScreen) },
                     )
                 }
+              }
             }
         }
     }
@@ -965,7 +975,7 @@ private fun CategoryList(
         } else if (isGrid) {
             // Images/videos side by side, name UNDER the thumbnail.
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Adaptive(minSize = 104.dp),
                 state = gridState,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -875,7 +875,7 @@ private fun VideoViewer(
                             ),
                         )
                         .navigationBarsPadding()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Spacer(Modifier.weight(1f))
@@ -989,6 +989,10 @@ private fun AudioViewer(
     LaunchedEffect(AudioPlayback.currentIndex) {
         onIndexChanged(AudioPlayback.currentIndex)
     }
+    // Art shrinks in landscape / on small screens so controls never overlap.
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val artSize = minOf(config.screenWidthDp, config.screenHeightDp)
+        .times(0.55f).coerceIn(120f, 220f).dp
     val player = AudioPlayback.player
     val current = AudioPlayback.currentTarget
         ?: session.items[session.index.coerceIn(0, session.items.lastIndex)]
@@ -1003,7 +1007,7 @@ private fun AudioViewer(
             Spacer(Modifier.weight(1f))
             Box(
                 modifier = Modifier
-                    .size(220.dp)
+                    .size(artSize)
                     .clip(RoundedCornerShape(40.dp))
                     .background(
                         Brush.linearGradient(
@@ -1361,7 +1365,7 @@ private fun PlayerChrome(
                         ),
                     )
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
