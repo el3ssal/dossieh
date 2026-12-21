@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import android.webkit.MimeTypeMap
+import android.widget.Toast
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,6 +19,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -86,6 +90,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
@@ -103,7 +108,12 @@ import com.el3ssal.dossieh.data.CategoryStats
 import com.el3ssal.dossieh.data.MediaItem
 import com.el3ssal.dossieh.data.MediaRepository
 import com.el3ssal.dossieh.data.Prefs
+import com.el3ssal.dossieh.data.BrowseRepository
+import com.el3ssal.dossieh.data.FileEntry
 import com.el3ssal.dossieh.data.SortField
+import com.el3ssal.dossieh.data.StorageRoot
+import androidx.core.content.FileProvider
+import java.io.File
 import com.el3ssal.dossieh.ui.theme.DossiehTheme
 import com.el3ssal.dossieh.ui.theme.DossiehThemeMode
 import java.text.DateFormat
@@ -119,6 +129,7 @@ private sealed interface Screen {
     data class CategoryScreen(val category: Category) : Screen
     data object SettingsScreen : Screen
     data object SearchScreen : Screen
+    data object BrowseScreen : Screen
 }
 
 private const val PAGE_SIZE = 100
@@ -166,11 +177,12 @@ fun DossiehApp() {
                             label = { Text(stringResource(R.string.cat_recent)) },
                         )
                         NavigationBarItem(
-                            selected = false,
-                            onClick = { },
-                            enabled = false,
-                            icon = { Icon(Icons.Filled.Apps, contentDescription = null) },
-                            label = { Text(stringResource(R.string.cat_apps)) },
+                            selected = screen is Screen.BrowseScreen,
+                            onClick = { screen = Screen.BrowseScreen },
+                            icon = {
+                                Icon(Icons.Filled.Folder, contentDescription = null)
+                            },
+                            label = { Text(stringResource(R.string.nav_browse)) },
                         )
                         NavigationBarItem(
                             selected = screen is Screen.SettingsScreen,
@@ -201,6 +213,10 @@ fun DossiehApp() {
                             onBack = { screen = Screen.Home },
                         )
                     screen is Screen.SearchScreen -> SearchList(
+                        onBack = { screen = Screen.Home },
+                    )
+                    screen is Screen.BrowseScreen -> BrowseList(
+                        prefs = prefs,
                         onBack = { screen = Screen.Home },
                     )
                     screen is Screen.SettingsScreen -> SettingsList(
@@ -442,11 +458,6 @@ private fun HomeScreen(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = stringResource(R.string.tagline),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = onSettings) {
@@ -1271,6 +1282,368 @@ private fun SearchList(onBack: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------------- browse
+
+@Composable
+private fun SortChips(
+    sortField: SortField,
+    sortAscending: Boolean,
+    onChange: (SortField, Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val fields = listOf(
+            SortField.DATE to R.string.sort_date,
+            SortField.NAME to R.string.sort_name,
+            SortField.SIZE to R.string.sort_size,
+            SortField.TYPE to R.string.sort_type,
+        )
+        fields.forEach { (field, label) ->
+            val selected = sortField == field
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    )
+                    .clickable {
+                        if (selected) {
+                            onChange(field, !sortAscending)
+                        } else {
+                            onChange(
+                                field,
+                                field == SortField.NAME || field == SortField.TYPE,
+                            )
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = stringResource(label) + if (selected) {
+                        if (sortAscending) " ↑" else " ↓"
+                    } else {
+                        ""
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else null,
+                )
+            }
+        }
+    }
+}
+
+private fun openFile(context: Context, file: File) {
+    val mime = MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    runCatching {
+        val uri = FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(
+            context, context.getString(R.string.open_failed), Toast.LENGTH_SHORT,
+        ).show()
+    }
+}
+
+@Composable
+private fun BrowseList(prefs: Prefs, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val roots = remember { BrowseRepository.roots(context) }
+    var root by remember { mutableStateOf(roots.firstOrNull()) }
+    var currentDir by remember { mutableStateOf(root?.dir) }
+    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var sortField by remember { mutableStateOf(prefs.sortField) }
+    var sortAscending by remember { mutableStateOf(prefs.sortAscending) }
+
+    LaunchedEffect(currentDir, sortField, sortAscending) {
+        val dir = currentDir ?: return@LaunchedEffect
+        loading = true
+        entries = BrowseRepository.list(dir, sortField, sortAscending)
+        loading = false
+    }
+
+    BackHandler {
+        val dir = currentDir
+        val rootDir = root?.dir
+        if (dir != null && rootDir != null &&
+            dir.absolutePath != rootDir.absolutePath
+        ) {
+            currentDir = dir.parentFile ?: rootDir
+        } else {
+            onBack()
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                )
+            }
+            Text(
+                text = stringResource(R.string.nav_browse),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        // Storage roots.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            roots.forEach { candidate ->
+                val selected = candidate.dir.absolutePath ==
+                    root?.dir?.absolutePath
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .clickable {
+                            root = candidate
+                            currentDir = candidate.dir
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = if (candidate.label == "internal") {
+                            stringResource(R.string.browse_internal)
+                        } else {
+                            candidate.label
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else null,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(6.dp))
+        // Breadcrumbs from the root to the current folder.
+        val crumbs = remember(currentDir, root) {
+            val list = mutableListOf<File>()
+            var cursor: File? = currentDir
+            val rootPath = root?.dir?.absolutePath
+            while (cursor != null) {
+                list.add(0, cursor)
+                if (cursor.absolutePath == rootPath) break
+                cursor = cursor.parentFile
+            }
+            list
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            crumbs.forEachIndexed { index, dir ->
+                if (index > 0) {
+                    Text(
+                        text = " › ",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = if (index == 0) {
+                        if (root?.label == "internal") {
+                            stringResource(R.string.browse_internal)
+                        } else {
+                            root?.label ?: dir.name
+                        }
+                    } else {
+                        dir.name
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (index == crumbs.lastIndex) {
+                        FontWeight.Bold
+                    } else {
+                        null
+                    },
+                    color = if (index == crumbs.lastIndex) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.clickable { currentDir = dir },
+                )
+            }
+        }
+        SortChips(sortField, sortAscending) { field, ascending ->
+            sortField = field
+            sortAscending = ascending
+            prefs.sortField = field
+            prefs.sortAscending = ascending
+        }
+        Spacer(Modifier.size(8.dp))
+        when {
+            loading -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator() }
+            entries.isEmpty() -> Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (currentDir?.canRead() == true) {
+                        stringResource(R.string.browse_empty)
+                    } else {
+                        stringResource(R.string.browse_no_access)
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(entries, key = { it.file.absolutePath }) { entry ->
+                    BrowseRow(entry) {
+                        if (entry.isDirectory) {
+                            currentDir = entry.file
+                        } else {
+                            openFile(context, entry.file)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val ext = entry.file.extension.lowercase()
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+    val isVisual = mime?.startsWith("image/") == true ||
+        mime?.startsWith("video/") == true
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            entry.isDirectory -> Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color(0xFFFEF3C7)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Folder,
+                    contentDescription = null,
+                    tint = Color(0xFFD97706),
+                )
+            }
+            isVisual -> AsyncImage(
+                model = entry.file,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+            else -> {
+                val (icon, tint, bg) = when {
+                    mime?.startsWith("audio/") == true -> Triple(
+                        Icons.Filled.MusicNote, Color(0xFFD97706),
+                        Color(0xFFFEF3C7),
+                    )
+                    mime == "application/pdf" -> Triple(
+                        Icons.Filled.PictureAsPdf, Color(0xFFDC2626),
+                        Color(0xFFFEE2E2),
+                    )
+                    else -> Triple(
+                        Icons.AutoMirrored.Filled.InsertDriveFile,
+                        Color(0xFF2563EB), Color(0xFFDBEAFE),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(bg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = tint)
+                }
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.file.name,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val date = if (entry.modifiedMillis > 0) {
+                DateFormat.getDateInstance().format(Date(entry.modifiedMillis))
+            } else {
+                ""
+            }
+            Text(
+                text = if (entry.isDirectory) {
+                    val count = entry.childCount
+                    if (count != null) {
+                        stringResource(R.string.browse_items, count)
+                    } else {
+                        date
+                    }
+                } else {
+                    Formatter.formatFileSize(context, entry.sizeBytes) +
+                        if (date.isNotEmpty()) " · $date" else ""
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (entry.isDirectory) {
+            Text(
+                text = "›",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
