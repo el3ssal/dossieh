@@ -17,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,10 +36,10 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.SelectAll
@@ -49,22 +47,22 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +74,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.el3ssal.dossieh.R
-import com.el3ssal.dossieh.data.BrowseRepository
 import com.el3ssal.dossieh.data.ConflictPolicy
 import com.el3ssal.dossieh.data.FileOps
 import com.el3ssal.dossieh.data.OpItem
@@ -205,31 +202,125 @@ fun shareItems(context: Context, items: List<OpItem>) {
     }
 }
 
-private enum class PendingOp { COPY, MOVE, DELETE, RENAME }
+/**
+ * App-level copy/move clipboard (Ahmed's flow, replacing the destination
+ * picker): Copy/Move parks the selection here, the user navigates to the
+ * destination folder himself, then Paste drops it into that folder.
+ * Survives navigation between screens/tabs; cleared on paste or cancel.
+ */
+data class OpsClipboard(val items: List<OpItem>, val move: Boolean)
 
 /**
- * Selection count bar + operations (copy/move/rename/share/delete-to-trash)
- * with folder picker, conflict choice, all-files prompt, progress + cancel,
- * and an honest partial-success summary. [onDone] reloads the host list.
+ * Rotation/process-death saver for the clipboard state: flattens each
+ * [OpItem] to key/name/uri/file/mime/size/isDirectory (empty string =
+ * null) so it can be reconstructed exactly. Empty list = no clipboard.
+ */
+val OpsClipboardStateSaver = listSaver<MutableState<OpsClipboard?>, Any>(
+    save = { state ->
+        val clipboard = state.value
+        if (clipboard == null || clipboard.items.isEmpty()) {
+            emptyList<Any>()
+        } else {
+            buildList<Any> {
+                add(clipboard.move)
+                add(clipboard.items.size)
+                clipboard.items.forEach { item ->
+                    add(item.key)
+                    add(item.name)
+                    add(item.uri?.toString() ?: "")
+                    add(item.file?.absolutePath ?: "")
+                    add(item.mimeType ?: "")
+                    add(item.sizeBytes)
+                    add(item.isDirectory)
+                }
+            }
+        }
+    },
+    restore = { saved -> mutableStateOf(decodeClipboard(saved)) },
+)
+
+private fun decodeClipboard(saved: List<Any>): OpsClipboard? {
+    if (saved.size < 2) return null
+    val move = saved[0] as? Boolean ?: return null
+    val count = (saved[1] as? Number)?.toInt() ?: return null
+    if (count <= 0 || saved.size < 2 + count * 7) return null
+    val items = (0 until count).map { index ->
+        val base = 2 + index * 7
+        val key = saved[base] as? String ?: return null
+        val name = saved[base + 1] as? String ?: return null
+        val uri = (saved[base + 2] as? String)?.takeIf { it.isNotEmpty() }
+        val file = (saved[base + 3] as? String)?.takeIf { it.isNotEmpty() }
+        val mime = (saved[base + 4] as? String)?.takeIf { it.isNotEmpty() }
+        OpItem(
+            key = key,
+            name = name,
+            uri = uri?.let { Uri.parse(it) },
+            file = file?.let { File(it) },
+            mimeType = mime,
+            sizeBytes = (saved[base + 5] as? Number)?.toLong() ?: 0L,
+            isDirectory = saved[base + 6] as? Boolean ?: false,
+        )
+    }
+    return OpsClipboard(items, move)
+}
+
+/**
+ * Top of a list screen while selecting: ONLY the selected count and a
+ * close X (Ahmed's layout). Every action lives in [OpsBottomBar].
  */
 @Composable
-fun OpsBar(
+fun SelectionTopBar(count: Int, onClose: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.close),
+                )
+            }
+            Text(
+                text = stringResource(R.string.op_selected, count),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+/**
+ * Bottom action bar while selecting: select all / copy / move / rename /
+ * share / delete-to-trash. Copy/Move only park the selection on the
+ * app-level clipboard via [onClipboard] (selection clears right after);
+ * the actual paste happens from [ClipboardBar] in the destination
+ * folder. Rename/delete keep their conflict-free dialogs, all-files
+ * prompt, progress + cancel, consent-delete and honest summary here.
+ * [onDone] reloads the host list.
+ */
+@Composable
+fun OpsBottomBar(
     selected: List<OpItem>,
     totalCount: Int,
     onSelectAll: () -> Unit,
     onClose: () -> Unit,
     onDone: () -> Unit,
+    onClipboard: (items: List<OpItem>, move: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ops = remember { FileOps(context) }
 
-    var pickerFor by remember { mutableStateOf<PendingOp?>(null) }
-    var conflictFor by remember { mutableStateOf<Pair<PendingOp, File>?>(null) }
-    var conflictNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var renameOpen by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf(false) }
-    var allFilesFor by remember { mutableStateOf<PendingOp?>(null) }
+    var allFilesOpen by remember { mutableStateOf(false) }
+    var pendingGateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var summary by remember { mutableStateOf<OpResult?>(null) }
@@ -272,37 +363,41 @@ fun OpsBar(
         }
     }
 
-    fun runCopyMove(op: PendingOp, destination: File, policy: ConflictPolicy) {
-        val items = selected
-        job = scope.launch {
-            val result = ops.copyOrMove(
-                items, destination, move = op == PendingOp.MOVE, policy = policy,
-            ) { progress = it }
-            finish(result)
-        }
-    }
-
-    fun startCopyMove(op: PendingOp, destination: File) {
-        val names = ops.conflicts(selected, destination)
-        if (names.isEmpty()) {
-            runCopyMove(op, destination, ConflictPolicy.KEEP_BOTH)
-        } else {
-            conflictNames = names
-            conflictFor = op to destination
-        }
-    }
-
     fun runDelete() {
+        if (job?.isActive == true) return
         val items = selected
         job = scope.launch {
             finish(ops.moveToTrash(items) { progress = it })
         }
     }
 
-    fun gate(op: PendingOp, action: () -> Unit) {
+    fun runRename(item: OpItem, newName: String) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            val result = ops.rename(item, newName)
+            finish(
+                if (result.isSuccess) {
+                    OpResult(1, 0, emptyList())
+                } else {
+                    OpResult(
+                        0, 0,
+                        listOf(
+                            com.el3ssal.dossieh.data.OpFailure(
+                                item.name,
+                                result.exceptionOrNull()?.message
+                                    ?: "rename failed",
+                            ),
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    fun gate(action: () -> Unit) {
         if (needsAllFiles()) {
             pendingGateAction = action
-            allFilesFor = op
+            allFilesOpen = true
         } else {
             action()
         }
@@ -310,106 +405,49 @@ fun OpsBar(
 
     BackHandler { onClose() }
 
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    // Stale selection keys (list reloaded under us) can leave selected
+    // empty: hide the action row, but keep the dialogs below composed
+    // so a progress/summary/consent flow is never unmounted mid-flight.
+    if (selected.isNotEmpty()) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            IconButton(onClick = onClose) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = stringResource(R.string.close),
-                )
-            }
-            Text(
-                text = stringResource(R.string.op_selected, selected.size),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.size(4.dp))
-            if (selected.size < totalCount) {
-                IconButton(onClick = onSelectAll) {
-                    Icon(
-                        Icons.Filled.SelectAll,
-                        contentDescription = stringResource(R.string.op_select_all),
-                    )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selected.size < totalCount) {
+                    OpsAction(Icons.Filled.SelectAll, R.string.op_select_all) {
+                        onSelectAll()
+                    }
                 }
-            }
-            OpsAction(Icons.Filled.ContentCopy, R.string.op_copy) {
-                gate(PendingOp.COPY) { pickerFor = PendingOp.COPY }
-            }
-            OpsAction(Icons.AutoMirrored.Filled.DriveFileMove, R.string.op_move) {
-                gate(PendingOp.MOVE) { pickerFor = PendingOp.MOVE }
-            }
-            if (selected.size == 1) {
-                OpsAction(
-                    Icons.Filled.DriveFileRenameOutline, R.string.op_rename,
-                ) {
-                    gate(PendingOp.RENAME) { renameOpen = true }
+                OpsAction(Icons.Filled.ContentCopy, R.string.op_copy) {
+                    onClipboard(selected, false)
+                    onClose()
                 }
-            }
-            OpsAction(Icons.Filled.Share, R.string.action_share) {
-                shareItems(context, selected)
-            }
-            OpsAction(Icons.Filled.Delete, R.string.op_delete) {
-                gate(PendingOp.DELETE) { deleteConfirm = true }
+                OpsAction(Icons.AutoMirrored.Filled.DriveFileMove, R.string.op_move) {
+                    onClipboard(selected, true)
+                    onClose()
+                }
+                if (selected.size == 1) {
+                    OpsAction(
+                        Icons.Filled.DriveFileRenameOutline, R.string.op_rename,
+                    ) {
+                        gate { renameOpen = true }
+                    }
+                }
+                OpsAction(Icons.Filled.Share, R.string.action_share) {
+                    shareItems(context, selected)
+                }
+                OpsAction(Icons.Filled.Delete, R.string.op_delete) {
+                    gate { deleteConfirm = true }
+                }
             }
         }
-    }
-
-    pickerFor?.let { op ->
-        FolderPickerDialog(
-            titleRes = if (op == PendingOp.COPY) R.string.op_copy_to
-            else R.string.op_move_to,
-            onDismiss = { pickerFor = null },
-            onPick = { destination ->
-                pickerFor = null
-                startCopyMove(op, destination)
-            },
-        )
-    }
-
-    conflictFor?.let { (op, destination) ->
-        AlertDialog(
-            onDismissRequest = { conflictFor = null },
-            title = { Text(stringResource(R.string.op_conflict_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.op_conflict_body,
-                        conflictNames.size,
-                        conflictNames.take(5).joinToString("\n"),
-                    ),
-                )
-            },
-            confirmButton = {
-                Column {
-                    TextButton(onClick = {
-                        conflictFor = null
-                        runCopyMove(op, destination, ConflictPolicy.KEEP_BOTH)
-                    }) { Text(stringResource(R.string.op_keep_both)) }
-                    TextButton(onClick = {
-                        conflictFor = null
-                        runCopyMove(op, destination, ConflictPolicy.SKIP)
-                    }) { Text(stringResource(R.string.op_skip)) }
-                    TextButton(onClick = {
-                        conflictFor = null
-                        runCopyMove(op, destination, ConflictPolicy.OVERWRITE)
-                    }) { Text(stringResource(R.string.op_overwrite)) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { conflictFor = null }) {
-                    Text(stringResource(R.string.op_cancel))
-                }
-            },
-        )
     }
 
     if (renameOpen && selected.size == 1) {
@@ -418,26 +456,7 @@ fun OpsBar(
             onDismiss = { renameOpen = false },
             onRename = { newName ->
                 renameOpen = false
-                val item = selected.first()
-                job = scope.launch {
-                    val result = ops.rename(item, newName)
-                    finish(
-                        if (result.isSuccess) {
-                            OpResult(1, 0, emptyList())
-                        } else {
-                            OpResult(
-                                0, 0,
-                                listOf(
-                                    com.el3ssal.dossieh.data.OpFailure(
-                                        item.name,
-                                        result.exceptionOrNull()?.message
-                                            ?: "rename failed",
-                                    ),
-                                ),
-                            )
-                        },
-                    )
-                }
+                runRename(selected.first(), newName)
             },
         )
     }
@@ -463,124 +482,390 @@ fun OpsBar(
         )
     }
 
-    allFilesFor?.let {
-        AlertDialog(
-            onDismissRequest = { allFilesFor = null },
-            title = { Text(stringResource(R.string.op_all_files_title)) },
-            text = { Text(stringResource(R.string.op_all_files_body)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    allFilesFor = null
-                    openAllFilesSettings(context)
-                }) { Text(stringResource(R.string.browse_grant_access)) }
+    if (allFilesOpen) {
+        AllFilesDialog(
+            onGrant = {
+                allFilesOpen = false
+                pendingGateAction = null
+                openAllFilesSettings(context)
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    allFilesFor = null
-                    pendingGateAction?.invoke()
-                    pendingGateAction = null
-                }) { Text(stringResource(R.string.op_continue_anyway)) }
+            onContinueAnyway = {
+                allFilesOpen = false
+                pendingGateAction?.invoke()
+                pendingGateAction = null
+            },
+            onDismiss = {
+                allFilesOpen = false
+                pendingGateAction = null
             },
         )
     }
 
     progress?.let { current ->
+        ProgressDialog(current) { job?.cancel() }
+    }
+
+    summary?.let { result ->
+        SummaryDialog(result) {
+            summary = null
+            onClose()
+        }
+    }
+}
+
+/**
+ * Bottom bar shown while the clipboard holds items, on every screen:
+ * item count with copy/move indication, Cancel, and Paste. Paste is
+ * enabled only inside a browse folder ([destination] non-null);
+ * elsewhere it is disabled with a hint to navigate to Browse first.
+ * Paste reuses the conflict choice, all-files prompt, progress +
+ * cancel, consent-delete and summary. The clipboard clears once the
+ * summary is acknowledged (so the summary itself is not unmounted)
+ * whenever anything actually landed (succeeded > 0, or a copy whose
+ * original only awaits delete-consent) — retrying then would duplicate
+ * the landed items, and the summary explains the failures. It is kept
+ * only when nothing succeeded, so a fully failed/cancelled paste can
+ * be retried or redirected. Cancel always clears. [onPasted]
+ * refreshes the browse list.
+ */
+@Composable
+fun ClipboardBar(
+    clipboard: OpsClipboard,
+    destination: File?,
+    onClear: () -> Unit,
+    onPasted: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ops = remember { FileOps(context) }
+
+    var conflictFor by remember { mutableStateOf<File?>(null) }
+    var conflictNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var allFilesOpen by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<OpProgress?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    var summary by remember { mutableStateOf<OpResult?>(null) }
+    var clearAfterSummary by remember { mutableStateOf(false) }
+
+    val consentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { outcome ->
+        Toast.makeText(
+            context,
+            context.getString(
+                if (outcome.resultCode == android.app.Activity.RESULT_OK) {
+                    R.string.op_delete_consent_done
+                } else {
+                    R.string.op_delete_consent_declined
+                },
+            ),
+            Toast.LENGTH_SHORT,
+        ).show()
+        onPasted()
+    }
+
+    fun finish(result: OpResult) {
+        progress = null
+        job = null
+        summary = result
+        clearAfterSummary = result.succeeded > 0 ||
+            result.consentUris.isNotEmpty()
+        onPasted()
+        if (result.consentUris.isNotEmpty() &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+            runCatching {
+                val pending = MediaStore.createDeleteRequest(
+                    context.contentResolver, result.consentUris,
+                )
+                consentLauncher.launch(
+                    IntentSenderRequest.Builder(pending.intentSender).build(),
+                )
+            }
+        }
+    }
+
+    fun runPaste(destinationDir: File, policy: ConflictPolicy) {
+        if (job?.isActive == true) return
+        val items = clipboard.items
+        val move = clipboard.move
+        job = scope.launch {
+            val result = ops.copyOrMove(
+                items, destinationDir, move = move, policy = policy,
+            ) { progress = it }
+            finish(result)
+        }
+    }
+
+    fun startPaste() {
+        if (job?.isActive == true) return
+        val destinationDir = destination ?: return
+        val names = ops.conflicts(
+            clipboard.items, destinationDir, move = clipboard.move,
+        )
+        if (names.isEmpty()) {
+            runPaste(destinationDir, ConflictPolicy.KEEP_BOTH)
+        } else {
+            conflictNames = names
+            conflictFor = destinationDir
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(
+                        if (clipboard.move) {
+                            R.string.op_clipboard_move
+                        } else {
+                            R.string.op_clipboard_copy
+                        },
+                        clipboard.items.size,
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = if (destination != null) {
+                        stringResource(
+                            R.string.op_paste_to,
+                            if (destination.absolutePath ==
+                                Environment.getExternalStorageDirectory()
+                                    .absolutePath
+                            ) {
+                                stringResource(R.string.browse_internal)
+                            } else {
+                                destination.name
+                            },
+                        )
+                    } else {
+                        stringResource(R.string.op_paste_hint)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = onClear) {
+                Text(stringResource(R.string.op_cancel))
+            }
+            Button(
+                onClick = {
+                    if (needsAllFiles()) {
+                        allFilesOpen = true
+                    } else {
+                        startPaste()
+                    }
+                },
+                enabled = destination != null && job == null &&
+                    conflictFor == null && !allFilesOpen && summary == null,
+            ) {
+                Icon(
+                    Icons.Filled.ContentPaste,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.op_paste))
+            }
+        }
+    }
+
+    conflictFor?.let { destinationDir ->
         AlertDialog(
-            onDismissRequest = { /* cancel button only */ },
-            title = {
+            onDismissRequest = { conflictFor = null },
+            title = { Text(stringResource(R.string.op_conflict_title)) },
+            text = {
                 Text(
                     stringResource(
-                        when (current.kind) {
-                            OpKind.COPY -> R.string.op_copying
-                            OpKind.MOVE -> R.string.op_moving
-                            OpKind.DELETE_TO_TRASH -> R.string.op_deleting
-                            OpKind.RESTORE -> R.string.op_restoring
-                            OpKind.DELETE_FOREVER -> R.string.op_deleting
-                        },
+                        R.string.op_conflict_body,
+                        conflictNames.size,
+                        conflictNames.take(5).joinToString("\n"),
                     ),
                 )
             },
-            text = {
+            confirmButton = {
                 Column {
-                    Text(
-                        text = current.currentName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    val fraction = if (current.totalBytes > 0) {
-                        (current.doneBytes.toFloat() / current.totalBytes)
-                            .coerceIn(0f, 1f)
-                    } else {
-                        null
-                    }
-                    if (fraction != null) {
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "${Formatter.formatFileSize(context, current.doneBytes)}" +
-                                " / ${Formatter.formatFileSize(context, current.totalBytes)}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    Text(
-                        text = stringResource(
-                            R.string.op_progress_items,
-                            current.doneItems + 1, current.totalItems,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    TextButton(onClick = {
+                        conflictFor = null
+                        runPaste(destinationDir, ConflictPolicy.KEEP_BOTH)
+                    }) { Text(stringResource(R.string.op_keep_both)) }
+                    TextButton(onClick = {
+                        conflictFor = null
+                        runPaste(destinationDir, ConflictPolicy.SKIP)
+                    }) { Text(stringResource(R.string.op_skip)) }
+                    TextButton(onClick = {
+                        conflictFor = null
+                        runPaste(destinationDir, ConflictPolicy.OVERWRITE)
+                    }) { Text(stringResource(R.string.op_overwrite)) }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { job?.cancel() }) {
+            dismissButton = {
+                TextButton(onClick = { conflictFor = null }) {
                     Text(stringResource(R.string.op_cancel))
                 }
             },
         )
     }
 
-    summary?.let { result ->
-        AlertDialog(
-            onDismissRequest = { summary = null; onClose() },
-            title = { Text(stringResource(R.string.op_done_title)) },
-            text = {
-                Column {
-                    Text(
-                        stringResource(
-                            R.string.op_summary,
-                            result.succeeded, result.skipped, result.failures.size,
-                        ),
-                    )
-                    if (result.cancelled) {
-                        Text(stringResource(R.string.op_cancelled))
-                    }
-                    result.failures.take(8).forEach { failure ->
-                        Text(
-                            text = "• ${failure.name}: ${failure.reason}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
+    if (allFilesOpen) {
+        AllFilesDialog(
+            onGrant = {
+                allFilesOpen = false
+                openAllFilesSettings(context)
             },
-            confirmButton = {
-                TextButton(onClick = { summary = null; onClose() }) {
-                    Text(stringResource(R.string.close))
-                }
+            onContinueAnyway = {
+                allFilesOpen = false
+                startPaste()
             },
+            onDismiss = { allFilesOpen = false },
         )
+    }
+
+    progress?.let { current ->
+        ProgressDialog(current) { job?.cancel() }
+    }
+
+    summary?.let { result ->
+        SummaryDialog(result) {
+            summary = null
+            if (clearAfterSummary) {
+                clearAfterSummary = false
+                onClear()
+            }
+        }
     }
 }
 
-// Holds the action waiting behind the all-files prompt (single OpsBar at a time).
-private var pendingGateAction: (() -> Unit)? = null
+@Composable
+private fun AllFilesDialog(
+    onGrant: () -> Unit,
+    onContinueAnyway: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.op_all_files_title)) },
+        text = { Text(stringResource(R.string.op_all_files_body)) },
+        confirmButton = {
+            TextButton(onClick = onGrant) {
+                Text(stringResource(R.string.browse_grant_access))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onContinueAnyway) {
+                Text(stringResource(R.string.op_continue_anyway))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ProgressDialog(current: OpProgress, onCancel: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = { /* cancel button only */ },
+        title = {
+            Text(
+                stringResource(
+                    when (current.kind) {
+                        OpKind.COPY -> R.string.op_copying
+                        OpKind.MOVE -> R.string.op_moving
+                        OpKind.DELETE_TO_TRASH -> R.string.op_deleting
+                        OpKind.RESTORE -> R.string.op_restoring
+                        OpKind.DELETE_FOREVER -> R.string.op_deleting
+                    },
+                ),
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = current.currentName,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(10.dp))
+                val fraction = if (current.totalBytes > 0) {
+                    (current.doneBytes.toFloat() / current.totalBytes)
+                        .coerceIn(0f, 1f)
+                } else {
+                    null
+                }
+                if (fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${Formatter.formatFileSize(context, current.doneBytes)}" +
+                            " / ${Formatter.formatFileSize(context, current.totalBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Text(
+                    text = stringResource(
+                        R.string.op_progress_items,
+                        current.doneItems + 1, current.totalItems,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCancel) {
+                Text(stringResource(R.string.op_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun SummaryDialog(result: OpResult, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.op_done_title)) },
+        text = {
+            Column {
+                Text(
+                    stringResource(
+                        R.string.op_summary,
+                        result.succeeded, result.skipped, result.failures.size,
+                    ),
+                )
+                if (result.cancelled) {
+                    Text(stringResource(R.string.op_cancelled))
+                }
+                result.failures.take(8).forEach { failure ->
+                    Text(
+                        text = "• ${failure.name}: ${failure.reason}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        },
+    )
+}
 
 @Composable
 private fun OpsAction(icon: ImageVector, labelRes: Int, onClick: () -> Unit) {
@@ -644,181 +929,6 @@ private fun RenameDialog(
     )
 }
 
-/** Folder picker over storage roots, for copy/move destinations. */
-@Composable
-fun FolderPickerDialog(
-    titleRes: Int,
-    onDismiss: () -> Unit,
-    onPick: (File) -> Unit,
-) {
-    val context = LocalContext.current
-    val roots = remember { BrowseRepository.roots(context) }
-    var current by remember { mutableStateOf(roots.firstOrNull()?.dir) }
-    var folders by remember { mutableStateOf<List<File>>(emptyList()) }
-    var newFolderOpen by remember { mutableStateOf(false) }
-
-    LaunchedEffect(current) {
-        val dir = current
-        folders = if (dir == null) {
-            emptyList()
-        } else {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                dir.listFiles()
-                    ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                    ?.sortedBy { it.name.lowercase() }
-                    ?: emptyList()
-            }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(titleRes)) },
-        text = {
-            Column {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    roots.forEach { root ->
-                        val selected = current?.absolutePath
-                            ?.startsWith(root.dir.absolutePath) == true
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                )
-                                .clickable { current = root.dir }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (root.label == "internal") {
-                                    stringResource(R.string.browse_internal)
-                                } else {
-                                    root.label
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = current?.absolutePath ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val parent = current?.parentFile
-                val atRoot = roots.any { it.dir.absolutePath == current?.absolutePath }
-                if (parent != null && !atRoot) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { current = parent }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                        )
-                        Spacer(Modifier.size(10.dp))
-                        Text(stringResource(R.string.op_parent_folder))
-                    }
-                    HorizontalDivider()
-                }
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(folders, key = { it.absolutePath }) { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { current = folder }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Filled.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(Modifier.size(10.dp))
-                            Text(
-                                text = folder.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                TextButton(onClick = { newFolderOpen = true }) {
-                    Text(stringResource(R.string.op_new_folder))
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { current?.let(onPick) },
-                enabled = current != null,
-            ) { Text(stringResource(R.string.op_pick_here)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.op_cancel))
-            }
-        },
-    )
-
-    if (newFolderOpen) {
-        var folderName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { newFolderOpen = false },
-            title = { Text(stringResource(R.string.op_new_folder)) },
-            text = {
-                OutlinedTextField(
-                    value = folderName,
-                    onValueChange = { folderName = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val name = folderName.trim()
-                        val parentDir = current
-                        if (name.isNotEmpty() && !name.contains('/') &&
-                            parentDir != null
-                        ) {
-                            val created = File(parentDir, name)
-                            if (created.mkdirs() || created.isDirectory) {
-                                current = created
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.op_failed),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }
-                        newFolderOpen = false
-                    },
-                ) { Text(stringResource(R.string.op_create)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { newFolderOpen = false }) {
-                    Text(stringResource(R.string.op_cancel))
-                }
-            },
-        )
-    }
-}
 
 // --------------------------------------------------------------------- trash
 
@@ -855,6 +965,12 @@ fun TrashScreen(onBack: () -> Unit) {
     val selectedEntries = entries.filter { it.id in selection.keys }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            SelectionTopBar(
+                count = selectedEntries.size,
+                onClose = { selection.clear() },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -893,67 +1009,17 @@ fun TrashScreen(onBack: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
 
-        if (selection.active) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { selection.clear() }) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.close),
-                        )
-                    }
-                    Text(
-                        text = stringResource(
-                            R.string.op_selected, selectedEntries.size,
-                        ),
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (selectedEntries.size < entries.size) {
-                        IconButton(
-                            onClick = {
-                                selection.selectAll(entries.map { it.id })
-                            },
-                        ) {
-                            Icon(
-                                Icons.Filled.SelectAll,
-                                contentDescription = stringResource(
-                                    R.string.op_select_all,
-                                ),
-                            )
-                        }
-                    }
-                    OpsAction(Icons.Filled.RestoreFromTrash, R.string.trash_restore) {
-                        val toRestore = selectedEntries
-                        job = scope.launch {
-                            summary = ops.restore(toRestore) { progress = it }
-                            progress = null
-                            selection.clear()
-                            reload()
-                        }
-                    }
-                    OpsAction(Icons.Filled.DeleteForever, R.string.trash_delete_forever) {
-                        confirmForever = selectedEntries
-                    }
-                }
-            }
-        }
-
         when {
             loading -> Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) { androidx.compose.material3.CircularProgressIndicator() }
             entries.isEmpty() -> Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -961,7 +1027,11 @@ fun TrashScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+            else -> LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
                 items(entries, key = { it.id }) { entry ->
                     val selected = entry.id in selection.keys
                     Row(
@@ -1017,6 +1087,51 @@ fun TrashScreen(onBack: () -> Unit) {
                 }
             }
         }
+
+        if (selection.active && selectedEntries.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (selectedEntries.size < entries.size) {
+                        OpsAction(
+                            Icons.Filled.SelectAll, R.string.op_select_all,
+                        ) {
+                            selection.selectAll(entries.map { it.id })
+                        }
+                    }
+                    OpsAction(
+                        Icons.Filled.RestoreFromTrash, R.string.trash_restore,
+                    ) {
+                        if (job?.isActive != true) {
+                            val toRestore = selectedEntries
+                            job = scope.launch {
+                                summary = ops.restore(toRestore) {
+                                    progress = it
+                                }
+                                progress = null
+                                job = null
+                                selection.clear()
+                                reload()
+                            }
+                        }
+                    }
+                    OpsAction(
+                        Icons.Filled.DeleteForever,
+                        R.string.trash_delete_forever,
+                    ) {
+                        confirmForever = selectedEntries
+                    }
+                }
+            }
+        }
     }
 
     progress?.let { current ->
@@ -1056,10 +1171,13 @@ fun TrashScreen(onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmForever = null
-                    scope.launch {
-                        summary = ops.deleteForever(toDelete)
-                        selection.clear()
-                        reload()
+                    if (job?.isActive != true) {
+                        job = scope.launch {
+                            summary = ops.deleteForever(toDelete)
+                            job = null
+                            selection.clear()
+                            reload()
+                        }
                     }
                 }) { Text(stringResource(R.string.trash_delete_forever)) }
             },

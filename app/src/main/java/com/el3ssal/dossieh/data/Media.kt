@@ -6,7 +6,9 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -30,6 +32,16 @@ data class MediaItem(
     val modifiedSeconds: Long,
     val mimeType: String?,
     val uri: Uri,
+    /**
+     * Real filesystem path when Android exposes one (DATA, or
+     * VOLUME_NAME + RELATIVE_PATH + name on API 29+). Folder entries
+     * that leak into
+     * Downloads/Recent/search resolve through this so they can open in
+     * Browse instead of dead-ending. Null when unresolvable.
+     */
+    val filePath: String? = null,
+    /** True only when [filePath] was verified to be a directory. */
+    val isDirectory: Boolean = false,
 )
 
 data class CategoryStats(val count: Long, val sizeBytes: Long)
@@ -53,6 +65,113 @@ class MediaRepository(private val resolver: ContentResolver) {
             } else {
                 MediaStore.Files.getContentUri("external")
             }
+    }
+
+    /**
+     * Columns for a page/search. Path columns are only requested from the
+     * Files/Downloads collections (where folders and archives leak in);
+     * the pure media collections never contain either.
+     */
+    private fun columnsFor(withPath: Boolean): Array<String> {
+        val columns = mutableListOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.MIME_TYPE,
+        )
+        if (withPath) {
+            @Suppress("DEPRECATION")
+            columns += MediaStore.MediaColumns.DATA
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                columns += MediaStore.MediaColumns.RELATIVE_PATH
+                columns += MediaStore.MediaColumns.VOLUME_NAME
+            }
+        }
+        return columns.toTypedArray()
+    }
+
+    /**
+     * Resolve a real path from DATA (preferred), else VOLUME_NAME +
+     * RELATIVE_PATH + name (API 29+). RELATIVE_PATH is relative to its
+     * volume's root, not always primary storage: external_primary maps
+     * to the primary root, any other volume (SD card, USB) to
+     * /storage/<volume>. An unknown volume yields null rather than a
+     * fabricated primary-storage path that could point at a different
+     * file with the same relative path.
+     */
+    private fun resolveFilePath(
+        name: String,
+        dataPath: String?,
+        relativePath: String?,
+        volumeName: String?,
+    ): File? {
+        if (!dataPath.isNullOrBlank()) return File(dataPath)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            relativePath == null
+        ) {
+            return null
+        }
+        val root = when {
+            volumeName.isNullOrBlank() -> return null
+            volumeName == MediaStore.VOLUME_EXTERNAL_PRIMARY ->
+                Environment.getExternalStorageDirectory()
+            // Volume names are plain ids (e.g. "1234-5678"); anything
+            // path-like is not a volume we can safely map.
+            volumeName.contains('/') || volumeName.contains('\\') ||
+                volumeName == "." || volumeName == ".." -> return null
+            else -> File("/storage", volumeName)
+        }
+        return if (relativePath.isBlank()) {
+            File(root, name)
+        } else {
+            File(File(root, relativePath), name)
+        }
+    }
+
+    /** Read the current cursor row as a [MediaItem] under [base]. */
+    private fun readItem(cursor: Cursor, base: Uri): MediaItem {
+        val id = cursor.getLong(
+            cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID),
+        )
+        val name = cursor.getString(
+            cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME),
+        ) ?: "—"
+        fun longColumn(column: String): Long {
+            val idx = cursor.getColumnIndex(column)
+            return if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else 0L
+        }
+        fun stringColumn(column: String): String? {
+            val idx = cursor.getColumnIndex(column)
+            return if (idx >= 0) cursor.getString(idx) else null
+        }
+        @Suppress("DEPRECATION")
+        val file = resolveFilePath(
+            name,
+            stringColumn(MediaStore.MediaColumns.DATA),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                stringColumn(MediaStore.MediaColumns.RELATIVE_PATH)
+            } else {
+                null
+            },
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                stringColumn(MediaStore.MediaColumns.VOLUME_NAME)
+            } else {
+                null
+            },
+        )
+        return MediaItem(
+            id = id,
+            name = name,
+            sizeBytes = longColumn(MediaStore.MediaColumns.SIZE),
+            modifiedSeconds = longColumn(MediaStore.MediaColumns.DATE_MODIFIED),
+            mimeType = stringColumn(MediaStore.MediaColumns.MIME_TYPE),
+            uri = ContentUris.withAppendedId(base, id),
+            filePath = file?.absolutePath,
+            // Verified here on IO; scoped storage may hide the folder
+            // until all-files access is granted, then a reload sees it.
+            isDirectory = file?.isDirectory == true,
+        )
     }
 
     /** Selection + args for the Files-collection categories; null for media. */
@@ -158,34 +277,16 @@ class MediaRepository(private val resolver: ContentResolver) {
         ascending: Boolean = false,
     ): List<MediaItem> =
         withContext(Dispatchers.IO) {
-            val projection = arrayOf(
-                MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.SIZE,
-                MediaStore.MediaColumns.DATE_MODIFIED,
-                MediaStore.MediaColumns.MIME_TYPE,
-            )
+            val withPath = category == Category.DOCUMENTS ||
+                category == Category.DOWNLOADS || category == Category.RECENT
             val items = mutableListOf<MediaItem>()
             runCatching {
-                query(category, projection, limit, offset, sort, ascending)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                    val nameIdx =
-                        cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                    val dateIdx =
-                        cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                    val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                query(
+                    category, columnsFor(withPath), limit, offset, sort, ascending,
+                )?.use { cursor ->
                     val base = collection(category)
                     while (cursor.moveToNext()) {
-                        val id = cursor.getLong(idIdx)
-                        items += MediaItem(
-                            id = id,
-                            name = cursor.getString(nameIdx) ?: "—",
-                            sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
-                            modifiedSeconds = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L,
-                            mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null,
-                            uri = ContentUris.withAppendedId(base, id),
-                        )
+                        items += readItem(cursor, base)
                     }
                 }
             }
@@ -209,13 +310,7 @@ class MediaRepository(private val resolver: ContentResolver) {
             if (needle.isEmpty()) return@withContext emptyList()
             val escaped = needle
                 .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            val projection = arrayOf(
-                MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.SIZE,
-                MediaStore.MediaColumns.DATE_MODIFIED,
-                MediaStore.MediaColumns.MIME_TYPE,
-            )
+            val projection = columnsFor(withPath = true)
             val selection =
                 "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\'"
             val args = arrayOf("%$escaped%")
@@ -253,24 +348,8 @@ class MediaRepository(private val resolver: ContentResolver) {
                     )
                 }
                 cursor?.use {
-                    val idIdx = it.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                    val nameIdx =
-                        it.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val sizeIdx = it.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                    val dateIdx =
-                        it.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                    val mimeIdx = it.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                     while (it.moveToNext()) {
-                        val id = it.getLong(idIdx)
-                        items += MediaItem(
-                            id = id,
-                            name = it.getString(nameIdx) ?: "—",
-                            sizeBytes = if (sizeIdx >= 0) it.getLong(sizeIdx) else 0L,
-                            modifiedSeconds =
-                                if (dateIdx >= 0) it.getLong(dateIdx) else 0L,
-                            mimeType = if (mimeIdx >= 0) it.getString(mimeIdx) else null,
-                            uri = ContentUris.withAppendedId(uri, id),
-                        )
+                        items += readItem(it, uri)
                     }
                 }
             }

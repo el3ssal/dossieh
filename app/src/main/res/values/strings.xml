@@ -92,12 +92,6 @@
     <string name="op_move">نقل</string>
     <string name="op_rename">إعادة تسمية</string>
     <string name="op_delete">حذف</string>
-    <string name="op_copy_to">نسخ إلى</string>
-    <string name="op_move_to">نقل إلى</string>
-    <string name="op_pick_here">اختيار الفولدر ده</string>
-    <string name="op_new_folder">فولدر جديد</string>
-    <string name="op_create">إنشاء</string>
-    <string name="op_parent_folder">الفولدر اللي قبله</string>
     <string name="op_cancel">إلغاء</string>
     <string name="op_continue_anyway">كمّل على أي حال</string>
     <string name="op_conflict_title">فيه أسماء موجودة أصلًا</string>
@@ -133,4 +127,21 @@
     <string name="op_share_folders_dropped">%1$d فولدر مش هيتشارك، الملفات بس اللي هتتبعت</string>
     <string name="op_delete_consent_done">اتحذف الأصل بعد موافقتك</string>
     <string name="op_delete_consent_declined">الأصل لسة موجود، النسخة في السلة/المكان الجديد زي ما هي</string>
+    <string name="op_paste">لصق</string>
+    <string name="op_clipboard_copy">نسخ %1$d عنصر</string>
+    <string name="op_clipboard_move">نقل %1$d عنصر</string>
+    <string name="op_paste_to">الصق في «%1$s»</string>
+    <string name="op_paste_hint">روح لخانة التصفح واختار الفولدر اللي هتلصق فيه</string>
+    <string name="archive_extract_all">فك الكل هنا</string>
+    <string name="archive_extracting">جاري فك الضغط…</string>
+    <string name="archive_extracted">اتستخرج %1$d ملف في:\n%2$s</string>
+    <string name="archive_open_folder">افتح الفولدر</string>
+    <string name="archive_empty">الأرشيف ده فاضي</string>
+    <string name="archive_folder">فولدر</string>
+    <string name="archive_invalid">مش قادر أقرأ الأرشيف ده، ممكن يكون تالف أو محمي بكلمة سر</string>
+    <string name="archive_too_many">الأرشيف فيه عناصر أكتر من الحد المدعوم، فمش هفكه</string>
+    <string name="archive_too_large">الأرشيف هيتفك لحجم أكبر من الحد المدعوم، فمش هفكه</string>
+    <string name="archive_unsafe">فيه عنصر بمسار غير آمن في الأرشيف، فمش هفتحه</string>
+    <string name="archive_skipped_unsafe">اتخطّى %1$d عنصر بمسار غير آمن</string>
+    <string name="archive_failed">العملية على الأرشيف فشلت، اتأكد إن فيه مساحة وصلاحية كل الملفات</string>
 </resources>

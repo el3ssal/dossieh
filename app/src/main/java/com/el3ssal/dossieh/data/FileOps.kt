@@ -40,10 +40,15 @@ data class OpItem(
             key = item.uri.toString(),
             name = item.name,
             uri = item.uri,
-            file = null,
+            // Keep the resolved path: folder entries (and fast-path
+            // copies/trash of files) need it; dropping it made folder
+            // copy/trash stream a directory URI as if it were a file.
+            file = item.filePath?.let { File(it) }?.takeIf { it.exists() },
             mimeType = item.mimeType,
             sizeBytes = item.sizeBytes,
-            isDirectory = false,
+            // Folder entries leaking into Downloads/Recent/search are
+            // folders for share/trash purposes too, not zero-byte files.
+            isDirectory = item.isDirectory,
         )
 
         fun ofEntry(entry: FileEntry): OpItem = OpItem(
@@ -265,6 +270,12 @@ class FileOps(private val context: Context) {
                 emit(index, item.name)
                 val itemBytes = progressSize(item, path)
                 try {
+                    // A folder without a real path cannot be copied by
+                    // streaming its content URI; fail this item only,
+                    // before anything is read or deleted.
+                    if (item.isDirectory && path == null) {
+                        throw IOException("folder path unavailable")
+                    }
                     // A folder can never go into itself or its own subtree
                     // (canonical check, so symlinked destinations count too).
                     if (path != null && isRealDirectory(path) &&
@@ -273,14 +284,20 @@ class FileOps(private val context: Context) {
                         throw IOException("cannot copy a folder into itself")
                     }
                     var target = File(destinationDir, item.name)
-                    // Copy/move onto itself is a no-op, never an overwrite.
+                    // Onto itself: a move is a no-op (never an
+                    // overwrite); a copy with keep-both duplicates into
+                    // a unique name, other policies skip.
                     if (path != null && lexists(target) &&
                         canonical(target).path == canonical(path).path
                     ) {
-                        skipped++
-                        doneBytes += itemBytes
-                        emit(index, item.name)
-                        return@forEachIndexed
+                        if (!move && policy == ConflictPolicy.KEEP_BOTH) {
+                            target = uniqueFile(target)
+                        } else {
+                            skipped++
+                            doneBytes += itemBytes
+                            emit(index, item.name)
+                            return@forEachIndexed
+                        }
                     }
                     if (lexists(target)) {
                         when (policy) {
@@ -539,11 +556,28 @@ class FileOps(private val context: Context) {
     /**
      * Names that would collide: already in [destinationDir], or repeated
      * within the batch itself (two same-named items from different folders).
+     * A move onto itself is excluded: it is a no-op, so warning about it
+     * as a conflict (overwrite!) would be misleading. A copy onto itself
+     * stays a conflict so the user chooses duplicate/skip/overwrite.
      */
-    fun conflicts(items: List<OpItem>, destinationDir: File): List<String> {
-        val existing = items.map { it.name }
+    fun conflicts(
+        items: List<OpItem>,
+        destinationDir: File,
+        move: Boolean = false,
+    ): List<String> {
+        val effective = if (move) {
+            items.filterNot { item ->
+                val path = resolvePath(item)
+                path != null &&
+                    canonical(File(destinationDir, item.name)).path ==
+                    canonical(path).path
+            }
+        } else {
+            items
+        }
+        val existing = effective.map { it.name }
             .filter { lexists(File(destinationDir, it)) }
-        val repeated = items.groupingBy { it.name }.eachCount()
+        val repeated = effective.groupingBy { it.name }.eachCount()
             .filterValues { it > 1 }.keys
         return (existing + repeated).distinct()
     }
@@ -608,6 +642,12 @@ class FileOps(private val context: Context) {
                 var sourceIntact = true
                 var keepEntry = false
                 try {
+                    // Same guard as copy: a folder with no real path
+                    // must never be streamed/deleted as a file, and no
+                    // trash entry is created for it.
+                    if (item.isDirectory && path == null) {
+                        throw IOException("folder path unavailable")
+                    }
                     ensureDirectory(entryDir)
                     // Meta FIRST (tmp file + atomic rename): from here on
                     // the entry is always listable/restorable, even if the

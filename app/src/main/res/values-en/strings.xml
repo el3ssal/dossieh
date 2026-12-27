@@ -90,12 +90,6 @@
     <string name="op_move">Move</string>
     <string name="op_rename">Rename</string>
     <string name="op_delete">Delete</string>
-    <string name="op_copy_to">Copy to</string>
-    <string name="op_move_to">Move to</string>
-    <string name="op_pick_here">Choose this folder</string>
-    <string name="op_new_folder">New folder</string>
-    <string name="op_create">Create</string>
-    <string name="op_parent_folder">Parent folder</string>
     <string name="op_cancel">Cancel</string>
     <string name="op_continue_anyway">Continue anyway</string>
     <string name="op_conflict_title">Some names already exist</string>
@@ -131,4 +125,21 @@
     <string name="op_share_folders_dropped">%1$d folder(s) will not be shared; only files are sent</string>
     <string name="op_delete_consent_done">Original deleted after your approval</string>
     <string name="op_delete_consent_declined">Original kept; the copy in trash/destination stays as is</string>
+    <string name="op_paste">Paste</string>
+    <string name="op_clipboard_copy">Copy %1$d item(s)</string>
+    <string name="op_clipboard_move">Move %1$d item(s)</string>
+    <string name="op_paste_to">Paste into “%1$s”</string>
+    <string name="op_paste_hint">Go to Browse and open the destination folder</string>
+    <string name="archive_extract_all">Extract all here</string>
+    <string name="archive_extracting">Extracting…</string>
+    <string name="archive_extracted">Extracted %1$d file(s) to:\n%2$s</string>
+    <string name="archive_open_folder">Open folder</string>
+    <string name="archive_empty">This archive is empty</string>
+    <string name="archive_folder">Folder</string>
+    <string name="archive_invalid">Cannot read this archive — it may be damaged or password-protected</string>
+    <string name="archive_too_many">This archive has more entries than the supported limit, so it will not be extracted</string>
+    <string name="archive_too_large">This archive expands beyond the supported limit, so it will not be extracted</string>
+    <string name="archive_unsafe">An entry in this archive has an unsafe path, so it will not be opened</string>
+    <string name="archive_skipped_unsafe">Skipped %1$d item(s) with unsafe paths</string>
+    <string name="archive_failed">The archive operation failed — check free space and all-files access</string>
 </resources>
