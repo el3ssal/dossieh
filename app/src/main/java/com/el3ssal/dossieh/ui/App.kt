@@ -19,6 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -47,7 +49,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -61,7 +62,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,7 +96,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Folder
@@ -119,9 +121,9 @@ import com.el3ssal.dossieh.data.MediaRepository
 import com.el3ssal.dossieh.data.Prefs
 import com.el3ssal.dossieh.data.BrowseRepository
 import com.el3ssal.dossieh.data.FileEntry
+import com.el3ssal.dossieh.data.FileOps
+import com.el3ssal.dossieh.data.OpItem
 import com.el3ssal.dossieh.data.SortField
-import com.el3ssal.dossieh.data.StorageRoot
-import androidx.core.content.FileProvider
 import java.io.File
 import com.el3ssal.dossieh.ui.theme.DossiehTheme
 import com.el3ssal.dossieh.ui.theme.DossiehThemeMode
@@ -141,6 +143,7 @@ private sealed interface Screen {
     data object SearchScreen : Screen
     data object BrowseScreen : Screen
     data object AboutScreen : Screen
+    data object TrashScreen : Screen
 }
 
 private const val PAGE_SIZE = 100
@@ -162,6 +165,7 @@ fun DossiehApp() {
         "search" -> Screen.SearchScreen
         "browse" -> Screen.BrowseScreen
         "about" -> Screen.AboutScreen
+        "trash" -> Screen.TrashScreen
         else -> Screen.Home
     }
     fun setScreen(next: Screen) {
@@ -174,11 +178,31 @@ fun DossiehApp() {
             Screen.SearchScreen -> screenKey = "search"
             Screen.BrowseScreen -> screenKey = "browse"
             Screen.AboutScreen -> screenKey = "about"
+            Screen.TrashScreen -> screenKey = "trash"
             Screen.Home -> screenKey = "home"
         }
     }
     var viewer by remember { mutableStateOf<ViewerSession?>(null) }
     var viewerAudioResume by remember { mutableStateOf(true) }
+    // Archive + clipboard survive rotation/process death via savers
+    // (flattened to strings/numbers; see Archive.kt / Ops.kt).
+    var archive by rememberSaveable(stateSaver = ArchiveTargetStateSaver) {
+        mutableStateOf<ArchiveTarget?>(null)
+    }
+    // Copy/move clipboard: app-level so it survives navigation between
+    // screens/tabs while the user walks to the destination folder.
+    var clipboard by rememberSaveable(stateSaver = OpsClipboardStateSaver) {
+        mutableStateOf<OpsClipboard?>(null)
+    }
+    // Browse folder is hoisted so folder entries from categories/search
+    // can land here, and Paste knows the current browse folder.
+    var browseDirPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var browseRefreshTick by remember { mutableStateOf(0) }
+    fun openFolder(dir: File) {
+        archive = null
+        browseDirPath = dir.absolutePath
+        setScreen(Screen.BrowseScreen)
+    }
     var access by remember { mutableStateOf(mediaAccess(context)) }
     val mediaGranted = access.anyGranted
     var permissionAsked by remember { mutableStateOf(false) }
@@ -191,6 +215,8 @@ fun DossiehApp() {
     }
     // Returning from Android settings (permission or all-files) re-checks.
     OnResumeEffect { access = mediaAccess(context) }
+    // Trash auto-purge: entries older than 30 days go on app start.
+    LaunchedEffect(Unit) { FileOps(context).purgeExpired() }
 
     BackHandler(enabled = screen != Screen.Home) { setScreen(Screen.Home) }
 
@@ -204,6 +230,15 @@ fun DossiehApp() {
             }
             return@DossiehTheme
         }
+        archive?.let { target ->
+            ArchiveScreen(
+                target = target,
+                onBack = { archive = null },
+                onOpen = { viewerAudioResume = true; viewer = it },
+                onOpenFolder = { openFolder(it) },
+            )
+            return@DossiehTheme
+        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             bottomBar = {
@@ -213,6 +248,19 @@ fun DossiehApp() {
                         viewerAudioResume = false
                         viewer = session
                     }
+                }
+                clipboard?.let { clip ->
+                    ClipboardBar(
+                        clipboard = clip,
+                        destination = if (screen is Screen.BrowseScreen) {
+                            browseDirPath?.let { File(it) }
+                                ?.takeIf { it.isDirectory }
+                        } else {
+                            null
+                        },
+                        onClear = { clipboard = null },
+                        onPasted = { browseRefreshTick++ },
+                    )
                 }
                 if (mediaGranted && screen !is Screen.SearchScreen) {
                     NavigationBar {
@@ -284,15 +332,38 @@ fun DossiehApp() {
                             },
                             onBack = { setScreen(Screen.Home) },
                             onOpen = { viewerAudioResume = true; viewer = it },
+                            onOpenFolder = { openFolder(it) },
+                            onOpenArchive = { archive = it },
+                            onClipboard = { items, move ->
+                                if (items.isNotEmpty()) {
+                                    clipboard = OpsClipboard(items, move)
+                                }
+                            },
                         )
                     screen is Screen.SearchScreen -> SearchList(
                         onBack = { setScreen(Screen.Home) },
                         onOpen = { viewerAudioResume = true; viewer = it },
+                        onOpenFolder = { openFolder(it) },
+                        onOpenArchive = { archive = it },
+                        onClipboard = { items, move ->
+                            if (items.isNotEmpty()) {
+                                clipboard = OpsClipboard(items, move)
+                            }
+                        },
                     )
                     screen is Screen.BrowseScreen -> BrowseList(
                         prefs = prefs,
+                        currentDirPath = browseDirPath,
+                        onDirChange = { browseDirPath = it?.absolutePath },
+                        externalRefreshTick = browseRefreshTick,
                         onBack = { setScreen(Screen.Home) },
                         onOpen = { viewerAudioResume = true; viewer = it },
+                        onOpenArchive = { archive = it },
+                        onClipboard = { items, move ->
+                            if (items.isNotEmpty()) {
+                                clipboard = OpsClipboard(items, move)
+                            }
+                        },
                     )
                     screen is Screen.SettingsScreen -> SettingsList(
                         prefs = prefs,
@@ -304,6 +375,9 @@ fun DossiehApp() {
                         onBack = { setScreen(Screen.Home) },
                         onAbout = { setScreen(Screen.AboutScreen) },
                     )
+                    screen is Screen.TrashScreen -> TrashScreen(
+                        onBack = { setScreen(Screen.Home) },
+                    )
                     screen is Screen.AboutScreen -> AboutScreen(
                         onBack = { setScreen(Screen.SettingsScreen) },
                     )
@@ -312,6 +386,7 @@ fun DossiehApp() {
                         onCategory = { setScreen(Screen.CategoryScreen(it)) },
                         onSettings = { setScreen(Screen.SettingsScreen) },
                         onSearch = { setScreen(Screen.SearchScreen) },
+                        onTrash = { setScreen(Screen.TrashScreen) },
                     )
                 }
               }
@@ -520,6 +595,7 @@ private fun HomeScreen(
     onCategory: (Category) -> Unit,
     onSettings: () -> Unit,
     onSearch: () -> Unit,
+    onTrash: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
@@ -631,6 +707,28 @@ private fun HomeScreen(
                 stats = ui.category?.let { stats[it] },
                 onClick = { ui.category?.let(onCategory) },
             )
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onTrash)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(10.dp))
+                Text(
+                    text = stringResource(R.string.trash_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(16.dp)) }
     }
@@ -794,6 +892,9 @@ private fun CategoryList(
     onRequestAccess: () -> Unit,
     onBack: () -> Unit,
     onOpen: (ViewerSession) -> Unit,
+    onOpenFolder: (File) -> Unit,
+    onOpenArchive: (ArchiveTarget) -> Unit,
+    onClipboard: (items: List<OpItem>, move: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
@@ -806,6 +907,7 @@ private fun CategoryList(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     val isGrid = category == Category.IMAGES || category == Category.VIDEOS
+    val selection = remember(category) { Selection() }
     val ui = CATEGORY_UI.first { it.category == category }
 
     // Generation guard: a page fetched for an old sort/category must never
@@ -862,6 +964,12 @@ private fun CategoryList(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            SelectionTopBar(
+                count = items.count { it.uri.toString() in selection.keys },
+                onClose = { selection.clear() },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -931,6 +1039,9 @@ private fun CategoryList(
                                     field == SortField.TYPE
                                 prefs.sortAscending = sortAscending
                             }
+                            // The list is about to be replaced; selection
+                            // keys from the old ordering must not linger.
+                            selection.clear()
                             reload()
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -951,7 +1062,8 @@ private fun CategoryList(
         if (!accessGranted) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -966,7 +1078,12 @@ private fun CategoryList(
                 }
             }
         } else if (items.isEmpty() && !loading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
                     text = stringResource(R.string.empty_category),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -980,12 +1097,24 @@ private fun CategoryList(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaTile(item) {
-                        openMediaItem(context, item, items, onOpen)
-                    }
+                    MediaTile(
+                        item = item,
+                        selected = item.uri.toString() in selection.keys,
+                        selectionActive = selection.active,
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(item.uri.toString())
+                            } else {
+                                openMediaItem(context, item, items, onOpen, onOpenFolder, onOpenArchive)
+                            }
+                        },
+                        onLongClick = { selection.start(item.uri.toString()) },
+                    )
                 }
                 if (loading) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1001,11 +1130,26 @@ private fun CategoryList(
                 }
             }
         } else {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
                 items(items, key = { it.uri.toString() }) { item ->
-                    MediaRow(item) {
-                        openMediaItem(context, item, items, onOpen)
-                    }
+                    MediaRow(
+                        item = item,
+                        selected = item.uri.toString() in selection.keys,
+                        selectionActive = selection.active,
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(item.uri.toString())
+                            } else {
+                                openMediaItem(context, item, items, onOpen, onOpenFolder, onOpenArchive)
+                            }
+                        },
+                        onLongClick = { selection.start(item.uri.toString()) },
+                    )
                 }
                 if (loading) {
                     item {
@@ -1021,13 +1165,38 @@ private fun CategoryList(
                 }
             }
         }
+        if (selection.active) {
+            OpsBottomBar(
+                selected = items.filter { it.uri.toString() in selection.keys }
+                    .map { OpItem.ofMedia(it) },
+                totalCount = items.size,
+                onSelectAll = {
+                    selection.selectAll(items.map { it.uri.toString() })
+                },
+                onClose = { selection.clear() },
+                onDone = { reload() },
+                onClipboard = onClipboard,
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
+private fun MediaTile(
+    item: MediaItem,
+    selected: Boolean = false,
+    selectionActive: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+) {
     val context = LocalContext.current
-    Column(modifier = Modifier.clickable(onClick = onClick)) {
+    Column(
+        modifier = Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick,
+        ),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1046,6 +1215,18 @@ private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (selectionActive) {
+                SelectionCheckbox(
+                    selected = selected,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            RoundedCornerShape(999.dp),
+                        ),
                 )
             }
             if (item.mimeType?.startsWith("video/") == true) {
@@ -1081,18 +1262,40 @@ private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
+private fun MediaRow(
+    item: MediaItem,
+    selected: Boolean = false,
+    selectionActive: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onLongClick: () -> Unit = {},
+) {
     val context = LocalContext.current
     val isVisual = item.mimeType?.startsWith("image/") == true ||
         item.mimeType?.startsWith("video/") == true
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = onClick != null) { onClick?.invoke() }
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            )
+            .combinedClickable(
+                enabled = onClick != null,
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionActive) {
+            SelectionCheckbox(selected = selected)
+            Spacer(Modifier.size(10.dp))
+        }
         if (isVisual && item.mimeType?.startsWith("video/") == true) {
             VideoThumbnail(
                 uri = item.uri,
@@ -1113,6 +1316,12 @@ private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
             )
         } else {
             val (icon, tint, bg) = when {
+                item.isDirectory -> Triple(
+                    Icons.Filled.Folder, Color(0xFFD97706), Color(0xFFFEF3C7),
+                )
+                isZipArchive(item.name, item.mimeType) -> Triple(
+                    Icons.Filled.Archive, Color(0xFFD97706), Color(0xFFFEF3C7),
+                )
                 item.mimeType?.startsWith("audio/") == true -> Triple(
                     Icons.Filled.MusicNote, Color(0xFFD97706), Color(0xFFFEF3C7),
                 )
@@ -1148,8 +1357,12 @@ private fun MediaRow(item: MediaItem, onClick: (() -> Unit)? = null) {
                 ""
             }
             Text(
-                text = Formatter.formatFileSize(context, item.sizeBytes) +
-                    if (date.isNotEmpty()) " · $date" else "",
+                text = if (item.isDirectory) {
+                    date
+                } else {
+                    Formatter.formatFileSize(context, item.sizeBytes) +
+                        if (date.isNotEmpty()) " · $date" else ""
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1506,7 +1719,13 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
  * walking, ever.
  */
 @Composable
-private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
+private fun SearchList(
+    onBack: () -> Unit,
+    onOpen: (ViewerSession) -> Unit,
+    onOpenFolder: (File) -> Unit,
+    onOpenArchive: (ArchiveTarget) -> Unit,
+    onClipboard: (items: List<OpItem>, move: Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val repository = remember { MediaRepository(context.contentResolver) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -1516,12 +1735,14 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
+    val selection = remember { Selection() }
+    var refreshTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     var generation by remember { mutableStateOf(0) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, refreshTick) {
         // New query invalidates any in-flight pagination page.
         val gen = ++generation
         results.clear()
@@ -1565,6 +1786,12 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            SelectionTopBar(
+                count = results.count { it.uri.toString() in selection.keys },
+                onClose = { selection.clear() },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1579,7 +1806,10 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
             }
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = {
+                    if (it != query) selection.clear()
+                    query = it
+                },
                 placeholder = { Text(stringResource(R.string.search_hint)) },
                 singleLine = true,
                 modifier = Modifier
@@ -1589,7 +1819,9 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
         }
         when {
             query.isNotBlank() && results.isEmpty() && !loading -> Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1597,11 +1829,26 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            else -> LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
                 items(results, key = { it.uri.toString() }) { item ->
-                    MediaRow(item) {
-                        openMediaItem(context, item, results, onOpen)
-                    }
+                    MediaRow(
+                        item = item,
+                        selected = item.uri.toString() in selection.keys,
+                        selectionActive = selection.active,
+                        onClick = {
+                            if (selection.active) {
+                                selection.toggle(item.uri.toString())
+                            } else {
+                                openMediaItem(context, item, results, onOpen, onOpenFolder, onOpenArchive)
+                            }
+                        },
+                        onLongClick = { selection.start(item.uri.toString()) },
+                    )
                 }
                 if (loading) {
                     item {
@@ -1616,6 +1863,19 @@ private fun SearchList(onBack: () -> Unit, onOpen: (ViewerSession) -> Unit) {
                     }
                 }
             }
+        }
+        if (selection.active) {
+            OpsBottomBar(
+                selected = results.filter { it.uri.toString() in selection.keys }
+                    .map { OpItem.ofMedia(it) },
+                totalCount = results.size,
+                onSelectAll = {
+                    selection.selectAll(results.map { it.uri.toString() })
+                },
+                onClose = { selection.clear() },
+                onDone = { refreshTick++ },
+                onClipboard = onClipboard,
+            )
         }
     }
 }
@@ -1696,11 +1956,12 @@ private fun mimeForName(name: String, fallback: String?): String {
 }
 
 /**
- * Open a file Dossieh does not view itself (APK, ZIP, anything unknown)
- * with another app. Never blocks the main thread and never routes these
- * into the internal viewer.
+ * Open a file Dossieh does not view itself (APK, rar/7z, anything
+ * unknown) with another app. Never blocks the main thread and never
+ * routes these into the internal viewer. Internal so the archive
+ * screen can route extracted entries the same way.
  */
-private fun openExternalUri(
+internal fun openExternalUri(
     context: Context,
     uri: Uri,
     name: String,
@@ -1759,18 +2020,31 @@ private fun openFile(context: Context, file: File) {
 }
 
 /**
- * Category/search tap routing: viewable files open inside Dossieh,
- * everything else (APK, ZIP, unknown) goes to another app, and folder
- * entries that leak into Downloads/Recent get an honest message instead
- * of the viewer error.
+ * Category/search tap routing: folders that leak into
+ * Downloads/Recent/search open inside Dossieh at that folder in
+ * Browse (when their real path resolves and verifies as a directory),
+ * zip archives open in the in-app archive screen, viewable files open
+ * in the viewer, and everything else (APK, rar/7z, unknown) goes to
+ * another app. An unresolvable folder keeps the honest message.
  */
 private fun openMediaItem(
     context: Context,
     item: MediaItem,
     items: List<MediaItem>,
     onOpen: (ViewerSession) -> Unit,
+    onOpenFolder: (File) -> Unit,
+    onOpenArchive: (ArchiveTarget) -> Unit,
 ) {
+    val file = item.filePath?.let { File(it) }
     when {
+        file != null && file.isDirectory -> onOpenFolder(file)
+        isZipArchive(item.name, item.mimeType) -> onOpenArchive(
+            ArchiveTarget(
+                name = item.name,
+                uri = item.uri,
+                file = file?.takeIf { it.isFile },
+            ),
+        )
         isViewable(item.mimeType, item.name) -> onOpen(
             viewerSession(
                 items.map { ViewerTarget(it.uri, it.name, it.mimeType, it.sizeBytes) },
@@ -1790,29 +2064,51 @@ private fun openMediaItem(
 @Composable
 private fun BrowseList(
     prefs: Prefs,
+    // Hoisted in DossiehApp: folder entries from categories/search land
+    // here, and the clipboard Paste targets this folder.
+    currentDirPath: String?,
+    onDirChange: (File?) -> Unit,
+    externalRefreshTick: Int,
     onBack: () -> Unit,
     onOpen: (ViewerSession) -> Unit,
+    onOpenArchive: (ArchiveTarget) -> Unit,
+    onClipboard: (items: List<OpItem>, move: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val roots = remember { BrowseRepository.roots(context) }
-    // Folder path survives rotation/process death.
-    var currentDirPath by rememberSaveable {
-        mutableStateOf(roots.firstOrNull()?.dir?.absolutePath)
-    }
     val currentDir: File? = currentDirPath?.let { File(it) }
         ?.takeIf { it.isDirectory } ?: roots.firstOrNull()?.dir
     val root = roots.filter { candidate ->
         currentDir?.absolutePath?.startsWith(candidate.dir.absolutePath) == true
     }.maxByOrNull { it.dir.absolutePath.length } ?: roots.firstOrNull()
     fun setCurrentDir(dir: File?) {
-        currentDirPath = dir?.absolutePath
+        onDirChange(dir)
+    }
+    // Report the effective folder (root fallback included) upward so
+    // Paste always targets the folder actually on screen.
+    LaunchedEffect(currentDir) {
+        if (currentDir != null &&
+            currentDir.absolutePath != currentDirPath
+        ) {
+            onDirChange(currentDir)
+        }
     }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var sortField by remember { mutableStateOf(prefs.sortField) }
     var sortAscending by remember { mutableStateOf(prefs.sortAscending) }
+    val selection = remember { Selection() }
+    var refreshTick by remember { mutableStateOf(0) }
 
-    LaunchedEffect(currentDir, sortField, sortAscending) {
+    var selectionFolder by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentDirPath) {
+        if (selectionFolder != null && selectionFolder != currentDirPath) {
+            selection.clear()
+        }
+        selectionFolder = currentDirPath
+    }
+
+    LaunchedEffect(currentDir, sortField, sortAscending, refreshTick, externalRefreshTick) {
         val dir = currentDir ?: return@LaunchedEffect
         loading = true
         entries = BrowseRepository.list(dir, sortField, sortAscending)
@@ -1820,6 +2116,10 @@ private fun BrowseList(
     }
 
     BackHandler {
+        if (selection.active) {
+            selection.clear()
+            return@BackHandler
+        }
         val dir = currentDir
         val rootDir = root?.dir
         if (dir != null && rootDir != null &&
@@ -1832,6 +2132,14 @@ private fun BrowseList(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (selection.active) {
+            SelectionTopBar(
+                count = entries.count {
+                    it.file.absolutePath in selection.keys
+                },
+                onClose = { selection.clear() },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1947,12 +2255,15 @@ private fun BrowseList(
         Spacer(Modifier.size(8.dp))
         when {
             loading -> Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
             entries.isEmpty() -> Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1985,17 +2296,38 @@ private fun BrowseList(
                     }
                 }
             }
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+            else -> LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
                 items(entries, key = { it.file.absolutePath }) { entry ->
-                    BrowseRow(entry) {
-                        if (entry.isDirectory) {
+                    BrowseRow(
+                        entry = entry,
+                        selected = entry.file.absolutePath in selection.keys,
+                        selectionActive = selection.active,
+                        onLongClick = {
+                            selection.start(entry.file.absolutePath)
+                        },
+                    ) {
+                        if (selection.active) {
+                            selection.toggle(entry.file.absolutePath)
+                        } else if (entry.isDirectory) {
                             setCurrentDir(entry.file)
                         } else {
                             val mime = MimeTypeMap.getSingleton()
                                 .getMimeTypeFromExtension(
                                     entry.file.extension.lowercase(),
                                 )
-                            if (isViewable(mime, entry.file.name)) {
+                            if (isZipArchive(entry.file.name, mime)) {
+                                onOpenArchive(
+                                    ArchiveTarget(
+                                        name = entry.file.name,
+                                        uri = Uri.fromFile(entry.file),
+                                        file = entry.file,
+                                    ),
+                                )
+                            } else if (isViewable(mime, entry.file.name)) {
                                 val all = entries.filter { !it.isDirectory }
                                     .map { e ->
                                         ViewerTarget(
@@ -2027,11 +2359,32 @@ private fun BrowseList(
                 }
             }
         }
+        if (selection.active) {
+            OpsBottomBar(
+                selected = entries
+                    .filter { it.file.absolutePath in selection.keys }
+                    .map { OpItem.ofEntry(it) },
+                totalCount = entries.size,
+                onSelectAll = {
+                    selection.selectAll(entries.map { it.file.absolutePath })
+                },
+                onClose = { selection.clear() },
+                onDone = { refreshTick++ },
+                onClipboard = onClipboard,
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
+private fun BrowseRow(
+    entry: FileEntry,
+    selected: Boolean = false,
+    selectionActive: Boolean = false,
+    onLongClick: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     val context = LocalContext.current
     val ext = entry.file.extension.lowercase()
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
@@ -2040,10 +2393,21 @@ private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionActive) {
+            SelectionCheckbox(selected = selected)
+            Spacer(Modifier.size(10.dp))
+        }
         when {
             entry.isDirectory -> Box(
                 modifier = Modifier
@@ -2076,6 +2440,10 @@ private fun BrowseRow(entry: FileEntry, onClick: () -> Unit) {
             )
             else -> {
                 val (icon, tint, bg) = when {
+                    isZipArchive(entry.file.name, mime) -> Triple(
+                        Icons.Filled.Archive, Color(0xFFD97706),
+                        Color(0xFFFEF3C7),
+                    )
                     mime?.startsWith("audio/") == true -> Triple(
                         Icons.Filled.MusicNote, Color(0xFFD97706),
                         Color(0xFFFEF3C7),
