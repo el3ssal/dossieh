@@ -37,7 +37,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,9 +80,8 @@ data class ArchiveTarget(
  * Rotation/process-death saver for the open-archive state:
  * name/uri/file (empty string = null); empty list = no archive open.
  */
-val ArchiveTargetStateSaver = listSaver<MutableState<ArchiveTarget?>, Any>(
-    save = { state ->
-        val target = state.value
+val ArchiveTargetStateSaver = listSaver<ArchiveTarget?, Any>(
+    save = { target ->
         if (target == null) {
             emptyList<Any>()
         } else {
@@ -95,22 +93,20 @@ val ArchiveTargetStateSaver = listSaver<MutableState<ArchiveTarget?>, Any>(
         }
     },
     restore = { saved ->
-        mutableStateOf(
-            if (saved.size < 3) {
-                null
-            } else {
-                val name = saved[0] as? String
-                val uri = (saved[1] as? String)?.takeIf { it.isNotEmpty() }
-                val file = (saved[2] as? String)?.takeIf { it.isNotEmpty() }
-                name?.let {
-                    ArchiveTarget(
-                        name = it,
-                        uri = uri?.let { value -> Uri.parse(value) },
-                        file = file?.let { value -> File(value) },
-                    )
-                }
-            },
-        )
+        if (saved.size < 3) {
+            null
+        } else {
+            val name = saved[0] as? String
+            val uri = (saved[1] as? String)?.takeIf { it.isNotEmpty() }
+            val file = (saved[2] as? String)?.takeIf { it.isNotEmpty() }
+            name?.let {
+                ArchiveTarget(
+                    name = it,
+                    uri = uri?.let { value -> Uri.parse(value) },
+                    file = file?.let { value -> File(value) },
+                )
+            }
+        }
     },
 )
 

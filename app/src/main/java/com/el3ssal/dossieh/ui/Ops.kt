@@ -57,7 +57,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -215,9 +214,8 @@ data class OpsClipboard(val items: List<OpItem>, val move: Boolean)
  * [OpItem] to key/name/uri/file/mime/size/isDirectory (empty string =
  * null) so it can be reconstructed exactly. Empty list = no clipboard.
  */
-val OpsClipboardStateSaver = listSaver<MutableState<OpsClipboard?>, Any>(
-    save = { state ->
-        val clipboard = state.value
+val OpsClipboardStateSaver = listSaver<OpsClipboard?, Any>(
+    save = { clipboard ->
         if (clipboard == null || clipboard.items.isEmpty()) {
             emptyList<Any>()
         } else {
@@ -236,7 +234,7 @@ val OpsClipboardStateSaver = listSaver<MutableState<OpsClipboard?>, Any>(
             }
         }
     },
-    restore = { saved -> mutableStateOf(decodeClipboard(saved)) },
+    restore = { saved -> decodeClipboard(saved) },
 )
 
 private fun decodeClipboard(saved: List<Any>): OpsClipboard? {
